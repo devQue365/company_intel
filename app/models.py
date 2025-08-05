@@ -1,0 +1,419 @@
+import colorama
+import logging
+import aiohttp
+import asyncio
+import asyncpg
+import urllib.parse
+
+from colorama import Back, Fore, Style
+from dataclasses import dataclass
+from typing import List, Dict, Optional, Any
+from company_information_scraper.app.utils import *
+from company_information_scraper.app.settings import settings
+from playwright.async_api import async_playwright, Browser, BrowserContext, Page
+from datetime import datetime, timedelta
+
+
+# Initialize Colorama for cross-platform compatibility
+colorama.init()
+
+# Instantiate Logger
+logging.basicConfig(level = logging.INFO, format = "[%(name)s] - %(asctime)s - %(module)s - %(funcName)s - %(lineno)d - %(message)s", datefmt = "%d/%m/%Y %I:%M:%S %p", handlers=[logging.StreamHandler(), logging.FileHandler(filename = settings.log_file, mode='w', encoding='utf-8')])
+logger = logging.getLogger("MODELS")
+
+
+class BrowserManager:
+    """
+    BrowserManager class, performs all browser-related operations
+    """
+    def __init__(self, proxy_manager: ProxyManager, header_manager: HeaderManager):
+        self.proxy_manager = proxy_manager
+        self.header_manager = header_manager
+
+        self.browser: Browser = None
+        self.context: BrowserContext = None
+        self.page: Page = None
+        self.behavior_simulation = HumanBehaviorSimulator()
+
+        # Rate limiting
+        self.request_count = 0
+        self.session_start_time = datetime.now()
+        self.max_requests_per_session = 3
+        self.max_session_duration = timedelta(minutes=5)
+
+    
+    async def initialize_browser(self, proxy: Proxy = None):
+        """Initializes browser with proxy and user agents"""
+
+        playwright = await async_playwright().start()
+
+        browser_args = [
+            '--no-sandbox',
+            '--disable-blink-features=AutomationControlled',
+            '--disable-extensions',
+            "--disable-infobars",
+        ]
+
+        launch_options = {
+            "headless": False,
+            "args": browser_args
+        }
+
+        if proxy:
+            launch_options["proxy"] = proxy.playwright_format
+        
+        self.browser = await playwright.chromium.launch(**launch_options, slow_mo=50)
+
+        ## Use only non-mobile-header strings
+        @self.header_manager.filter
+        def filter_by_non_mobile(headers: List[Dict])->List[Dict]:
+            """Returns non mobile headers"""
+            header_list = []
+            for header in headers:
+                if header.get("sec-ch-ua-mobile", None) == "?0":
+                    header_list.append(header)
+            return header_list
+
+        non_mobile_headers = filter_by_non_mobile(self.header_manager.headers)
+        header = self.header_manager.get_random_header(custom_headers=non_mobile_headers)
+
+        header['Connection'] = 'keep-alive'
+
+
+        self.context = await self.browser.new_context(
+            extra_http_headers=header,
+            user_agent=header["user-agent"],
+            viewport={"width": 1920, "height": 1080},
+            locale = "en-US",
+            timezone_id="America/New_York",
+        )
+        ## Add stealth modifications
+        await self.context.add_init_script("""        
+            //Webdriver Test
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => false,
+            });
+            //connection.rtt Test
+            Object.defineProperty(navigator.connection, 'rtt', {
+                get: () => 50,
+            });
+            //Plugins Length Test
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => {
+                    var ChromiumPDFPlugin = {};
+                    ChromiumPDFPlugin.__proto__ = PluginArray.prototype;
+                    return [ChromiumPDFPlugin];
+                },
+            });
+        """)
+        
+        self.page = await self.context.new_page()
+
+
+    async def __make_google_search(self, query: str)->int | None:
+            
+            """
+            Search google for linkedin profiles.\n
+            ```python
+            # returns success codes
+            # +1 - successful search !
+            # -1 - captcha detected !
+            # None - error encountered !
+            ```
+            """
+
+            try:
+                # Navigate to search page
+                await self.page.goto('https://www.google.com/', wait_until="networkidle")
+                await asyncio.sleep(self.behavior_simulation.random_delay(0.9, 1.5))
+                
+                # Copy the query to clipboard
+                import pyperclip
+                await self.context.grant_permissions(["clipboard-read", "clipboard-write"])
+                await asyncio.sleep(1)
+                pyperclip.copy(query)
+
+                # Random hover over the gogle text box and then click
+                import random
+                await self.page.locator(".gLFyf").hover() 
+                await self.page.locator(".gLFyf").click()
+                await asyncio.sleep(random.uniform(1.3, 2.8))
+                await self.page.locator(".gLFyf").press("Control+V")
+                await asyncio.sleep(random.uniform(0.8, 1.5))
+                async with self.page.expect_navigation():
+                    await self.page.keyboard.press("Enter")
+                
+                
+                await self.page.wait_for_load_state(state = "networkidle")
+                # await self.page.pause()
+
+                # Check for captchas
+                # await self.page.pause()
+                if await self.page.locator("div form#captcha-form").count() > 0:
+                    logger.error(f"{Fore.RED}Captcha encountered, retrying ...")
+                    return -1 # Captcha encountered
+
+                # Simulate human behaviour
+                await self.behavior_simulation.random_mouse_movement(self.page)
+                await asyncio.sleep(random.uniform(0.8,1.8))
+                await self.behavior_simulation.human_like_scroll(self.page)
+                await asyncio.sleep(random.uniform(1, 1.5))
+
+                return 1
+
+            except Exception as e:
+                logger.error(f"{Fore.RED}Error while making google search => Error ({e})")
+                return None
+    
+    def should_rotate_session(self):
+        """Checks whether there is a need to rotate session"""
+        return (self.request_count >= self.max_requests_per_session) or (datetime.now() - self.session_start_time > self.max_session_duration)
+
+    async def rotate_session(self):
+        """Rotate browser session with new proxy and user agent"""
+        if self.browser:
+            await self.browser.close()
+        
+        # Get a new proxy
+        proxy = await self.proxy_manager.get_next_proxy()
+
+        # Initialize new browser session
+        await self.initialize_browser(proxy = proxy)
+
+        # Reset counters
+        self.request_count = 0
+        self.session_start_time = datetime.now()
+
+        logger.warning(f"{Fore.YELLOW}Rotated session with proxy: {proxy._url}")
+
+        # Wait a bit before continuing
+        await asyncio.sleep(self.behavior_simulation.random_delay(10, 30))
+        
+    
+    async def process_query(self, query: str) -> bool:
+        """Processes a single search query"""
+        try:
+            # Check if there is a need to rotate proxy / session
+            if self.should_rotate_session():
+                await self.rotate_session()
+            
+            # Search for profiles
+            success_code = await self.__make_google_search(query)
+
+            if not success_code:
+                import sys
+                sys.exit(1)
+
+            elif success_code == -1:
+                self.request_count = self.max_requests_per_session + 1
+                return False
+            
+            self.request_count += 1
+            logger.info(f"{Fore.LIGHTBLUE_EX}Processed query '{query}' successfully")
+
+            return True
+    
+        except Exception as e:
+            logger.error(f"{Fore.RED}Error processing '{query}' => Error ({e})")
+            return False
+        
+    async def make_search(self, query: str, timeout: float = 600)->Optional[Page]:
+        """Runs Google Search"""
+        start_time = datetime.now()
+        should_proceed = True
+        while should_proceed:
+            try:
+                # Check for timeout
+                if datetime.now() - start_time > timedelta(seconds = timeout):
+                    should_proceed = False
+                # Process query
+                result = await self.process_query(query)
+
+                if result:
+                    return self.page
+                    
+                # Wait before checking for more queries
+                await asyncio.sleep(self.behavior_simulation.random_delay(10, 20))
+                
+            except Exception as e:
+                logger.error(f"{Fore.RED}Error in bulk search: {e}")
+                await asyncio.sleep(60)
+                raise e
+        else:
+            return  None
+        
+        
+class Overview:
+    def __init__(self, company: str, database_manager: DatabaseManager, browser_manager: Optional[BrowserManager] = None):
+        """
+        Instantiate Overview with the provided parameters
+        """
+        self.company = company.lower().strip()
+        self.database_manager = database_manager
+        
+        # Scraping configuration
+        self.browser_manager = browser_manager
+        self.query = f'site:glassdoor.com "{company} overview"'
+        # self.browser_manager.initialize_browser()
+
+        # Fallback API Configuration
+        self.api_key = settings.rapid_api_key
+        self.query_params = {
+            "query": self.company,
+            "limit": 1,
+        }
+
+        self.headers = {
+            'x-app-id': '9da38c84-63ec-4167-b987-f07a8fd3d21b',
+            'x-client-id': 'WpSCtxgRVtUWLO1905yPuj1lhu22',
+            'x-api-key': settings.apyflux_api_key
+        }
+
+        self.request_endpoint = "https://gateway.apyflux.com/v1/company-search?"
+        self.used_calls = None
+
+    async def post_init(self):
+        """
+        Initializes the asyncronous counter parts
+        """
+        await self.database_manager.initialize()
+
+    async def search_overview(self):
+        """
+        Search GlassDoor for the company's overview
+        """
+        try:
+            page = await self.browser_manager.make_search(query=self.query)
+
+            ## Extract search results
+            search_container = page.locator("div#search div.MjjYud") # Returns an iterable
+
+            if await search_container.count() > 0:
+                logger.info("Found search container ...")
+                result_count = await search_container.count()
+                for i in range(result_count):
+                    try:
+                        card = search_container.nth(i)
+                        anchor = search_container.locator("a")
+                        if await anchor.count() > 0:
+                            url = await anchor.get_attribute("href")
+                            if url and 'glassdoor.com/' in url:
+                                logger.info(f"{Fore.GREEN}Found the URL")
+                                # Click the anchor
+                                await anchor.click()
+                    except Exception as e:
+                        logger.warning(f"{Fore.RED}Error with locator => Error ({e})")
+                        continue
+        except Exception as e:
+            logger.error(f"Failed to extract overview from GlassDoor => Error({e})")
+            return None
+
+    
+    async def get_by_api(self):
+        """
+        Returns company's overview by making a call to an external API
+        """
+        # get url-safe-query
+        overview = None
+        url_safe_query = urllib.parse.urlencode(self.query_params)
+        timeout = aiohttp.ClientTimeout(total=10)
+        endpoint_url = self.request_endpoint + url_safe_query
+
+        # custom-summary-function
+        def summarize(data):
+            container = {}
+            # extract general information
+            container["status"] = data.get("status", '')
+            container["request_id"] = data.get("request_id", '')
+            container["query_parameters"] = data.get("parameters", {})
+
+            # extract company information
+            company_data = data.get("data", [{}])[0]
+            container["company"] = {
+                "company_id": company_data.get("company_id", ''),
+                "name": company_data.get("name", ''),
+                "company_link": company_data.get("company_link", ''),
+                "rating": company_data.get("rating", ''),
+                "review_count": company_data.get("review_count", ''),
+                "salary_count": company_data.get("salary_count", ''),
+                "job_count": company_data.get("job_count", ''),
+                "headquarters_location": company_data.get("headquarters_location", ''),
+                "logo": company_data.get("logo", ''),
+                "company_size": company_data.get("company_size", ''),
+                "company_size_category": company_data.get("company_size_category", ''),
+                "company_description": company_data.get("company_description", ''),
+                "industry": company_data.get("industry", ''),
+                "website": company_data.get("website", ''),
+                "company_type": company_data.get("company_type", ''),
+                "revenue": company_data.get("revenue", ''),
+                "year_founded": company_data.get("year_founded", ''),
+                "stock": company_data.get("stock", ''),
+                "ceo": company_data.get("ceo", ''),
+                "ceo_rating": company_data.get("ceo_rating", ''),
+                "business_outlook_rating": company_data.get("business_outlook_rating", ''),
+                "career_opportunities_rating": company_data.get("career_opportunities_rating", ''),
+                "compensation_and_benefits_rating": company_data.get("compensation_and_benefits_rating", ''),
+                "culture_and_values_rating": company_data.get("culture_and_values_rating", ''),
+                "diversity_and_inclusion_rating": company_data.get("diversity_and_inclusion_rating", ''),
+                "recommend_to_friend_rating": company_data.get("recommend_to_friend_rating", ''),
+                "senior_management_rating": company_data.get("senior_management_rating", ''),
+                "work_life_balance_rating": company_data.get("work_life_balance_rating", ''),
+            }
+
+            # extract competitors
+            container["competitors"] = [
+                {"id": competitor.get("id", ''), "name": competitor.get("name", '')}
+                for competitor in company_data.get("competitors", [])
+            ]
+
+            # extract office locations
+            container["office_locations"] = [
+                {"city": location.get("city", ''), "country": location.get("country", '')}
+                for location in company_data.get("office_locations", [])
+            ]
+
+            # extract awards
+            container["best_places_to_work_awards"] = [
+                {"time_period": award.get("time_period", ''), "rank": award.get("rank", '')}
+                for award in company_data.get("best_places_to_work_awards", [])
+            ]
+
+            # extract useful links
+            container["useful_links"] = {
+                "reviews_link": company_data.get("reviews_link", ''),
+                "jobs_link": company_data.get("jobs_link", ''),
+                "faq_link": company_data.get("faq_link", ''),
+            }
+
+            return container
+        try:
+            # get the calls aldready made to this API
+            fetch_01 = Table(
+                name = "overview_api",
+                condition = {"api_name": "ov_api"}
+            )
+            self.used_calls = await self.database_manager.get_used_calls(table = fetch_01)
+
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url = endpoint_url, headers = self.headers, timeout = timeout) as response:
+                    data = await response.json()
+                    print(data)
+                    overview = summarize(data)
+            pass
+        except Exception as e:
+            logger.error(f"{Fore.RED}Failed to fetch overview response from fall back API => Error ({e}){Fore.RESET}")
+        
+        # Add to database | Update API Usage
+        # Increment the used_calls
+        self.used_calls += 1
+
+        post_01 = Table(
+            name = "overview_api",
+            data = {"calls_made": self.used_calls},
+            condition = {"api_name": "ov_api"}
+        )
+
+        await self.database_manager.update(post_01)
+
+        return overview
+        
