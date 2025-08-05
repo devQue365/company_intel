@@ -10,7 +10,7 @@ from functools import wraps
 from dataclasses import dataclass
 from typing import List, Dict, TextIO, Optional, Any
 from datetime import datetime, timedelta
-from common_imports import *
+from company_information_scraper.app.common_imports import *
 
 __all__ = ["HumanBehaviorSimulator", "HeaderManager", "read_proxies", "ProxyManager", "DatabaseManager", "Table", "Proxy"]
 
@@ -275,7 +275,7 @@ class Table():
     """
     name: str
     data: Optional[Dict[str, Any]] = None
-    update_condition : Optional[Dict[str, Any]] = None
+    condition : Optional[Dict[str, Any]] = None
 
 # Database Manager    
 class DatabaseManager:
@@ -289,6 +289,12 @@ class DatabaseManager:
         """Initialize database connection pool"""
         self.pool = await asyncpg.create_pool(self.db_url)
         await self.create_tables()
+        initial_data = [
+            # Overview API Scheme
+            Table(name = "overview_api", data = {"api_name": "local_api", "provider": "autometa", "total_calls": 10, "reset_type": "W"}),
+            Table(name = "overview_api", data = {"api_name": "ov_api", "provider": "apyflux", "total_calls": 300, "reset_type": "M"})
+        ]
+        await self.insert_initial_data(initial_data)
             
     # ================== **** CRUD Operations **** ==================
 
@@ -299,7 +305,7 @@ class DatabaseManager:
             # For Twitter API
             await conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS Twitter_API (
+                CREATE TABLE IF NOT EXISTS twitter_api (
                     id SERIAL PRIMARY KEY,
                     api_name VARCHAR(100) UNIQUE NOT NULL,
                     provider VARCHAR(100) UNIQUE NOT NULL,
@@ -315,7 +321,7 @@ class DatabaseManager:
             # For Maps API
             await conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS Map_API (
+                CREATE TABLE IF NOT EXISTS map_api (
                     id SERIAL PRIMARY KEY,
                     api_name VARCHAR(100) UNIQUE NOT NULL,
                     provider VARCHAR(100) UNIQUE NOT NULL,
@@ -331,7 +337,7 @@ class DatabaseManager:
             # For Salary API
             await conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS Salary_API (
+                CREATE TABLE IF NOT EXISTS salary_api (
                     id SERIAL PRIMARY KEY,
                     api_name VARCHAR(100) UNIQUE NOT NULL,
                     provider VARCHAR(100) UNIQUE NOT NULL,
@@ -349,7 +355,7 @@ class DatabaseManager:
             # For Overview API
             await conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS Overview_API (
+                CREATE TABLE IF NOT EXISTS overview_api (
                     id SERIAL PRIMARY KEY,
                     api_name VARCHAR(100) UNIQUE NOT NULL,
                     provider VARCHAR(100) UNIQUE NOT NULL,
@@ -357,7 +363,7 @@ class DatabaseManager:
                     total_calls INT NOT NULL,
                     last_reset TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     reset_type CHAR NOT NULL,
-                    ref_id VARCHAR(50) DEFAULT 'MAP'
+                    ref_id VARCHAR(50) DEFAULT 'OVW'
                 )
                 """
             )
@@ -365,7 +371,7 @@ class DatabaseManager:
             # For Review API
             await conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS Review_API (
+                CREATE TABLE IF NOT EXISTS review_api (
                     id SERIAL PRIMARY KEY,
                     api_name VARCHAR(100) UNIQUE NOT NULL,
                     provider VARCHAR(100) UNIQUE NOT NULL,
@@ -377,6 +383,23 @@ class DatabaseManager:
                 )
                 """
             )
+
+    async def insert_initial_data(self, table_data = List[Table])->bool:
+        """
+        Fill the API Usage tables with initial data
+        """
+        try:
+            if not table_data:
+                logger.warning(f"{Fore.YELLOW}Please provide initial data with which you want to fill the tables{Fore.RESET}")
+                return False
+            
+            for data in table_data:
+                await self.insert(table = data)
+            logger.info(f"{Fore.GREEN}Successfuly added initial data to the tables{Fore.RESET}")
+            return True
+        except Exception as e:
+            logger.error(f"{Fore.RED}Failed to insert intial data into the tables => Error ({e}){Fore.RESET}")
+            return False
 
     async def insert(self, table: Table):
         """
@@ -416,8 +439,8 @@ class DatabaseManager:
         Update Table based on specific values, if applicable
         """
         keys = list(table.data.keys())
-        update_keys = list(table.update_condition.keys())
-        values = list(table.data.values()) + list(table.update_condition.values())
+        update_keys = list(table.condition.keys())
+        values = list(table.data.values()) + list(table.condition.values())
         print(values)
         break_point = len(keys)
         try:
@@ -441,8 +464,8 @@ class DatabaseManager:
         Delete table
         """
 
-        update_keys = list(table.update_condition.keys())
-        update_values = list(table.update_condition.values())
+        update_keys = list(table.condition.keys())
+        update_values = list(table.condition.values())
 
         try:
             async with self.pool.acquire() as conn:
@@ -467,5 +490,21 @@ class DatabaseManager:
             logger.error(f"{Fore.RED}Failed to delete {table.name} => Error ({e})")
             return False
 
-
+    async def get_used_calls(self, table: Table)->int | None:
+        """
+        Get the calls made to the API so far
+        """
+        condition_keys = list(table.condition.keys())
+        condition_values = list(table.condition.values())
+        try:
+            async with self.pool.acquire() as conn:
+                used_calls = await conn.fetchval(
+                    f"""
+                    SELECT calls_made FROM {table.name} WHERE {', '.join(f"{key} = ${i + 1}" for i, key in enumerate(condition_keys))}
+                    """, *condition_values
+                )
+                return used_calls
+            
+        except Exception as e:
+            logger.error(f"{Fore.RED}Failed to fetch used_calls data from {table.name} table => Error ({e})")
 
