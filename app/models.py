@@ -1,10 +1,19 @@
+import io
+import base64
+import requests
 import colorama
 import logging
 import aiohttp
 import asyncio
 import asyncpg
 import urllib.parse
+import yfinance
 
+import matplotlib.pyplot as plt
+import pandas as pd
+
+from dateutil.relativedelta import relativedelta
+from matplotlib_inline.backend_inline import set_matplotlib_formats
 from colorama import Back, Fore, Style
 from dataclasses import dataclass
 from typing import List, Dict, Optional, Any
@@ -416,4 +425,197 @@ class Overview:
         await self.database_manager.update(post_01)
 
         return overview
+
+from enum import Enum
+class StockPlotPeriod(Enum):
+    """
+    Duration for which the stock plot information needs to be fetched
+    """
+    weekly: str = 'W'
+    monthly: str = 'M'
+    yearly: str = 'Y'
+    none: None = None
+
+@dataclass
+class Stock:
+    """
+    Data Structure for representing stock result
+    """
+    company: str
+    base64: bool = False 
+    download: bool = False
+    period: str = 'M'
+
+    @property
+    def ticker(self)->str | None:
+        """
+        Ticker value of company
+        """
+        url = f"https://query1.finance.yahoo.com/v1/finance/search?q={self.company}"
+        mock_header = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
+        }
+        try:
+            response = requests.get(url, headers=mock_header)
+            data = response.json()
+            result = data.get("quotes", [])
+            for each in result:
+                if "symbol" in each and "shortname" in each:
+                    return each["symbol"]      
+        except Exception as e:
+            raise e
         
+        else:
+            return None
+
+    def __get_stock_data(self, ticker_object: str, period:str = '1d', interval: str = '1d'):
+        """
+        GET company's stock data based on specified parameters
+        """
+        # fetch data accoding to your need
+        data = ticker_object.history(period = period, interval= interval)
+        return data
+    
+                          
+    def stock_data(self):
+        """
+        Get JSON-formatted stock data
+        """
+        ticker = self.ticker
+        logger.warning(f"Ticker : {ticker}")
+        ticker_object = yfinance.Ticker(ticker)
+
+        # Get the latest insights
+        latest_insights = self.__get_stock_data(ticker_object)
+
+        # Check: Latest close price (If available)
+        if(not latest_insights.empty and "Close" in latest_insights):
+            latest_closing = float(latest_insights["Close"].iloc[-1]) # numpy64 -> float
+        else:
+            latest_closing = None
+
+        # Get the weekly insights
+        weekly_insights = self.__get_stock_data(ticker_object, period='1wk')
+
+        # Get monthly stock insights (interval : 5d)
+        monthly_insights = self.__get_stock_data(ticker_object, period = '1mo', interval = '1wk')
+
+        # Get annual stock insights (interval : 1mo)
+        annual_insights = self.__get_stock_data(ticker_object, period = '1y', interval = '1mo')
+        
+
+        def to_json_serializable(df: pd.DataFrame)->dict:
+            ''' To convert the pandas dataframe to json serializable list of dicts '''
+            # check if the data frame is empty
+            if(df.empty):
+                return []
+            
+            # Now, we will force every column to be converted into generic python object
+            df = df.astype(object)
+
+            if isinstance(df.index, pd.DatetimeIndex):
+                df.index = df.index.strftime('%Y-%m-%d')
+
+            for col in df.columns:
+                # check column datatype if it is 'datetime'
+                if pd.api.types.is_datetime64_any_dtype(df[col]):
+                    # convert to string
+                    df[col] = df[col].dt.strftime('%Y-%m-%d')
+                elif pd.api.types.is_numeric_dtype(df[col]):
+                    df[col] = df[col].apply(lambda x: float(x) if pd.notna(x) else None)
+            data = df.to_dict(orient = "index")
+            return data
+        
+        # For displaying the plot 
+        if self.base64 and self.period:
+            # Check for targeted insight
+            logger.info(self.period)
+            if self.period == StockPlotPeriod.weekly:
+                target_insight = weekly_insights
+
+            elif self.period == StockPlotPeriod.monthly:
+                target_insight = monthly_insights
+
+            elif self.period == StockPlotPeriod.yearly:
+                target_insight = annual_insights
+                
+            else:
+                target_insight = None
+    
+            logger.info(target_insight)
+            plot = self.load_image(target_insight)
+            
+        else: plot = "..."
+
+        return {
+            'ticker': ticker,
+            'close_price': latest_closing,
+            'latest_insights': to_json_serializable(latest_insights),
+            'weekly_insights': to_json_serializable(weekly_insights),
+            'monthly_insights': to_json_serializable(monthly_insights),
+            'annual_insights': to_json_serializable(annual_insights),
+            'base_64_plot': plot
+        }
+
+
+    def load_image(self, target_insight: pd.DataFrame):
+        """
+        Loads image in binary base64 format. (Also downloads it if applicable)
+        """
+        
+        if target_insight is None:
+            return "..."
+        
+        set_matplotlib_formats('svg') # Highly scalable and optimized resolution
+
+        # Get current day
+        current_day = datetime.today()
+
+        last_month_cred = format(current_day - relativedelta(months=1), "%B %Y")
+        last_year = format(current_day - relativedelta(years=1), "%Y")
+
+        ticker = self.ticker
+
+        mapped_titles = {
+            'W': f"Weekly Movement of {ticker} Stock",
+            'M': f"Monthly Momentum: How {ticker} performed in {last_month_cred} ?",
+            'Y': f"Year in Charts: {ticker} Stock Price Trends in {last_year}",
+            'H': f"{ticker} Through the Ages: Full Stock Price History Since IPO"
+        }
+
+        mapped_X_labels = {
+            'W': "Days",
+            'M': "Week",
+            'Y': "Months",
+            'H': "Years",
+        }
+        
+        fig, ax = plt.subplots(figsize=(15,8))
+
+        target_insight['Close'].plot(
+            ax=ax,
+            title=mapped_titles.get(self.period, f"{ticker} Stock Trends")
+        )
+
+        ax.set_xlabel(mapped_X_labels.get(self.period, "Standard TimeFrame"))
+        ax.set_ylabel("Stock Price (USD)")
+        plt.tight_layout()
+        plt.xticks(rotation=45)
+        ax.legend(loc='best')
+
+        if self.download:
+            plt.savefig(f"{ticker}_stock_trends.svg", bbox_inches = "tight")
+            
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", bbox_inches='tight')
+        buf.seek(0)
+        plot_64 = base64.b64encode(buf.read()).decode('utf-8')
+        plt.close(fig)
+
+        return plot_64
+
+
+
+
+
+
