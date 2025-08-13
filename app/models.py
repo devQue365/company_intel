@@ -1,11 +1,12 @@
 import io
+import re
 import base64
 import requests
 import colorama
 import logging
 import aiohttp
 import asyncio
-import asyncpg
+import feedparser
 import urllib.parse
 import yfinance
 
@@ -605,7 +606,7 @@ class Stock:
 
         if self.download:
             plt.savefig(f"{ticker}_stock_trends.svg", bbox_inches = "tight")
-            
+
         buf = io.BytesIO()
         fig.savefig(buf, format="png", bbox_inches='tight')
         buf.seek(0)
@@ -614,8 +615,188 @@ class Stock:
 
         return plot_64
 
+class Review:
+    """
+    Data structure for representing reviews
+    """
+    
+
+@dataclass
+class News:
+    """
+    Manager class to manage news and related operations
+    """
+    company: str
+    job_title: str
+    limit: int = 10
+
+    def __post_init__(self):
+        """
+        All abstracted initializations
+        """
+        # Pass RSS url
+        self.query_params = {
+            'q': f"\"{self.company.capitalize()}\""
+        }
+    def request_news(self):
+        """
+        Returns all company related news (RSS feed)
+        """
+        url_safe_query = urllib.parse.urlencode(self.query_params)
+        url = f"https://news.google.com/rss/search?{url_safe_query}"
+        feed = feedparser.parse(url)
+        if feed.bozo == True:
+            return None
+        # news_list = []
+        from bs4 import BeautifulSoup
+        results = []
+
+        for entry in feed.entries:
+            
+
+            # 2. Extract direct link from Google's redirect
+            real_link = entry.link
+            parsed_url = urllib.parse.urlparse(entry.link)
+            if parsed_url.netloc == "news.google.com":
+                path_parts = parsed_url.path.split("/")
+                if "articles" in path_parts:
+                    # Google sometimes hides the real link in the 'url=' param
+                    query_params = urllib.parse.parse_qs(parsed_url.query)
+                    if "url" in query_params:
+                        real_link = query_params["url"][0]
+                    else:
+                        # Try appending to news.google.com direct link
+                        real_link = f"https://news.google.com{parsed_url.path}"
+            
+            # 3. Handle missing author
+            # author = entry.get("author", "not mentioned")
+            
+            results.append({
+                "title": entry.title,
+                "published_on": entry.published,
+                # "author": author,
+                "link": real_link,
+            })
+        
+        return results
 
 
+class Twitter:
+    """
+    Tweet Managment Via External APIs
+    """
+    def __init__(self, company: str, job_title: str, limit: int, database_manager: DatabaseManager, session: aiohttp.ClientSession):
+        """All necessary post initializations"""
+        # Different APIs, different configs
+        self.company = company
+        self.job_title = job_title
+        self.limit = limit
+        # Some global params
+        self.conn = None
+        self.headers = None
+        self.query_params = None
+        self.endpoint = None
+        self.db_manager = database_manager
+        self.session = session
 
+    async def post_init(self):
+        await self.db_manager.initialize()
 
+    async def twt__1(self):
+        """
+        First twitter API to get tweets - Threshold : 500 requests / MO (twttr)
+        """
+        # First of all get the calls_made and max_threshold
+        twt_table = Table(name = 'twitter_api', condition = {'api_name': 'twt__1'})
+        calls_made = await self.db_manager.get_used_calls(table = twt_table)
 
+        select_list = await self.db_manager.select(twt_table, select_column = ["total_calls"])
+
+        max_calls = int(select_list[0]['total_calls']) # => Convert from asyncpg.Record -- to --> int()
+
+        if calls_made >= max_calls:
+            logger.exception("Maximum twttr_api api calls quota reached =, can't make more requests")
+        else:
+            logger.warning(f"Can make calls to twttr_api, calls_that_can_be_made = {max_calls - calls_made}")
+
+        # Initialize API specific tuned settings
+        self.endpoint = "https://twitter241.p.rapidapi.com/search-v2"
+
+        self.headers = {
+            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-host": "twitter241.p.rapidapi.com"
+        }
+
+        self.query_params = {
+            'type': 'Top',
+            'count': self.limit,
+            'query': f'("{self.company}" OR "{self.company} inc") OR ("ceo of {self.company}" OR "{self.company} ceo") OR ("{self.job_title}" AND ("{self.company}" OR "{self.company} inc")) -filter:retweets lang:en',
+        }
+        
+
+        response = await self.session.get(url = self.endpoint, headers = self.headers, params = self.query_params)
+
+        def extract_tweets(output_dict):
+            """
+            Extract valuable fields from the API response
+            """
+            tweets = []
+            # navigate through the timeline instructions
+            instructions = output_dict.get('result', {}).get('timeline', {}).get('instructions', [])
+            for instruction in instructions:
+                entries = instruction.get('entries', [])
+                for entry in entries:
+                    content = entry.get('content', {})
+                    if content.get('entryType') == 'TimelineTimelineItem':
+                        item_content = content.get('itemContent', {})
+                        if item_content.get('itemType') == 'TimelineTweet':
+                            tweet_result = item_content.get('tweet_results', {}).get('result', {})
+                            tweet_legacy = tweet_result.get('legacy', {})
+                            user_result = tweet_result.get('core', {}).get('user_results', {}).get('result', {})
+                            user_legacy = user_result.get('legacy', {})
+                            # get the text from dictionary - get partally decoded json
+                            text = tweet_legacy.get('full_text', '')
+                            def makeSense(text):
+                                # step_1 : remove other escape sequences like '\n','\r',\v','\t' from cleaned_text
+                                cleaned_text = re.sub(r'[\n\r\t\v]+', ' ', text)
+                                # step_2: remove any remaining spaces
+                                cleaned_text = cleaned_text.strip()
+                                return cleaned_text
+                            text = makeSense(text)
+                            # Extract tweet information
+                            tweet_info = {
+                                "tweet_id": tweet_legacy.get('id_str', ''),
+                                "text": text,
+                                "created_at": tweet_legacy.get('created_at', ''),
+                                "hashtags": [hashtag.get('text') for hashtag in tweet_legacy.get('entities', {}).get('hashtags', [])],
+                                "mentions": [mention.get('screen_name') for mention in tweet_legacy.get('entities', {}).get('user_mentions', [])],
+                                "urls": [url.get('expanded_url') for url in tweet_legacy.get('entities', {}).get('urls', [])],
+                                "media": [media.get('media_url_https') for media in tweet_legacy.get('entities', {}).get('media', [])],
+                                "retweet_count": tweet_legacy.get('retweet_count', 0),
+                                "favorite_count": tweet_legacy.get('favorite_count', 0),
+                                "lang": tweet_legacy.get('lang', ''),
+                                "source": tweet_legacy.get('source', ''),
+                                "is_quote_status": tweet_legacy.get('is_quote_status', False),
+                                "quote_count": tweet_legacy.get('quote_count', 0),
+                                "reply_count": tweet_legacy.get('reply_count', 0),
+                                "user_id": user_legacy.get('id_str', ''),
+                                "user_screen_name": user_legacy.get('screen_name', ''),
+                                "user_name": user_legacy.get('name', ''),
+                                "user_verified": user_legacy.get('verified', False),
+                                "user_followers_count": user_legacy.get('followers_count', 0),
+                                "user_profile_image": user_legacy.get('profile_image_url_https', ''),
+                            }
+                            tweets.append(tweet_info)
+            return tweets
+        
+        output_json = await response.json()
+        logger.info(f"Raw tweet response -\n{output_json}")
+        output = extract_tweets(output_json)
+
+        return output
+    
+    async def twt__2(self):
+        """
+        Second twitter API to get tweets - Threshold : 500 requests / MO (twitter_api_unofficial)
+        """
+        
