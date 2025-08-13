@@ -292,7 +292,11 @@ class DatabaseManager:
         initial_data = [
             # Overview API Scheme
             Table(name = "overview_api", data = {"api_name": "local_api", "provider": "autometa", "total_calls": 10, "reset_type": "W"}),
-            Table(name = "overview_api", data = {"api_name": "ov_api", "provider": "apyflux", "total_calls": 300, "reset_type": "M"})
+            Table(name = "overview_api", data = {"api_name": "ov_api", "provider": "apyflux", "total_calls": 300, "reset_type": "M"}),
+
+            # Maps API Scheme
+            Table(name = "twitter_api", data = {"api_name": "twt__1", "provider": "twttr_api", "total_calls": 500, "reset_type": 'M'}),
+
         ]
         await self.insert_initial_data(initial_data)
             
@@ -507,4 +511,25 @@ class DatabaseManager:
             
         except Exception as e:
             logger.error(f"{Fore.RED}Failed to fetch used_calls data from {table.name} table => Error ({e})")
+    
+    async def select(self, table: Table, select_column: list)->List[asyncpg.Record]:
+        """
+        Perform SELECT CRUD operation
+        """
+        if select_column is None:
+            raise ValueError("Please specify a column to be selected")
+        condition_keys = list(table.condition.keys())
+        condition_values = list(table.condition.values())
 
+        try:
+            async with self.pool.acquire() as conn:
+                column_value = await conn.fetch(
+                    f"""
+                    SELECT {', '.join(select_column) if len(select_column) > 1 else select_column[-1]} FROM {table.name} WHERE {', '.join(f"{key} = ${i + 1}" for i, key in enumerate(condition_keys))}
+                    """, *condition_values
+                )
+                return column_value
+            
+        except Exception as e:
+            logger.error(f"{Fore.RED}Failed to perform SELECT {select_column} operation on {table.name} table => Error ({e})")
+            raise e
