@@ -36,25 +36,58 @@ class HumanBehaviorSimulator:
     async def human_like_scroll(page: Page, scroll_count: int = 3):
         """Emitates human like scroll"""
         scroll_logic_js = """
-        window.scrollBy({
-            top: Math.random() * 500 + 200,
-            behavior: 'smooth'
-        });
+            () => {
+                function humanLikeScroll() {
+                    const maxScroll = document.body.scrollHeight - window.innerHeight;
+                    const current = window.scrollY;
+
+                    // Mostly scroll down (80% chance), sometimes up
+                    const direction = Math.random() < 0.8 ? 1 : -1;
+
+                    // Scroll distance: small if up, larger if down
+                    const distance = direction === 1
+                        ? Math.floor(Math.random() * 400) + 100   // 100–500px down
+                        : Math.floor(Math.random() * 100) + 50;   // 50–150px up
+
+                    let newY = current + direction * distance;
+
+                    // Keep inside page bounds
+                    if (newY < 0) newY = 0;
+                    if (newY > maxScroll) newY = maxScroll;
+
+                    window.scrollTo({ top: newY, behavior: 'smooth' });
+
+                    // Decide whether to stop scrolling
+                    const reachedBottom = (newY >= maxScroll - 50);
+                    const stopNow = Math.random() < 0.1; // 10% chance to stop early
+
+                    if (!reachedBottom && !stopNow) {
+                        // Wait a random 1–5 seconds before next scroll
+                        const delay = Math.floor(Math.random() * 4000) + 1000;
+                        setTimeout(humanLikeScroll, delay);
+                    }
+                }
+
+                // Start after a short random delay (simulate reading first)
+                setTimeout(humanLikeScroll, Math.floor(Math.random() * 2000) + 1000);
+            }
+
         """
-        for _ in range(scroll_count):
-            await page.evaluate(scroll_logic_js)
-            await asyncio.sleep(random.uniform(0.8 , 2.0))
+        # for _ in range(scroll_count):
+        await page.evaluate(scroll_logic_js)
+            # await asyncio.sleep(random.uniform(0.8 , 2.0))
 
     @staticmethod
-    async def random_mouse_movement(page: Page):
+    async def random_mouse_movement(page: Page, movements: int = 5):
         """Emitates real mouse movements"""
         viewport = page.viewport_size
         if viewport:
-            # Calculate X and Y coordinates
-            x = random.randint(0, viewport['width'])
-            y = random.randint(0, viewport['height'])
-            await page.mouse.move(x, y)
-            await asyncio.sleep(random.uniform(0.1, 0.3))
+            for _ in range(movements):
+                # Calculate X and Y coordinates
+                x = random.randint(0, viewport['width'])
+                y = random.randint(0, viewport['height'])
+                await page.mouse.move(x, y)
+                await asyncio.sleep(random.uniform(0.1, 0.3))
 
 
 # Header Manager
@@ -294,9 +327,12 @@ class DatabaseManager:
             Table(name = "overview_api", data = {"api_name": "local_api", "provider": "autometa", "total_calls": 10, "reset_type": "W"}),
             Table(name = "overview_api", data = {"api_name": "ov_api", "provider": "apyflux", "total_calls": 300, "reset_type": "M"}),
 
-            # Maps API Scheme
+            # Twitter API Scheme
             Table(name = "twitter_api", data = {"api_name": "twt__1", "provider": "twttr_api", "total_calls": 500, "reset_type": 'M'}),
-
+            Table(name = "twitter_api", data = {"api_name": "twt__2", "provider": "twitter_api_unofficial", "total_calls": 1000, "reset_type": 'M'}),
+            Table(name = "twitter_api", data = {"api_name": "twt__3", "provider": "twitter_aio", "total_calls": 300, "reset_type": 'M'}),
+            Table(name = "twitter_api", data = {"api_name": "twt__4", "provider": "old_bird", "total_calls": 500, "reset_type": 'M'}),
+            Table(name = "twitter_api", data = {"api_name": "twt__5", "provider": "twitter_x_api", "total_calls": 100, "reset_type": 'M'}),
         ]
         await self.insert_initial_data(initial_data)
             
