@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     # Github Personal Access Token
     github_token: str
 
+    # Proxy Settings
+    proxy_username: str
+    proxy_password: str
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
     
@@ -68,6 +72,10 @@ class Settings(BaseSettings):
         ENVIRONMENT SETTINGS :-
         debug = {settings.debug}
         environment = {settings.environment}
+        \n\n
+        PROXY SETTINGS :-
+        proxy_username = {settings.proxy_username}
+        proxy_password = {settings.proxy_password}
         \n\n
     '''
     @property
