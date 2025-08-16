@@ -1,5 +1,6 @@
 import io
 import re
+import random
 import base64
 import requests
 import colorama
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from typing import List, Dict, Optional, Any
 from company_information_scraper.app.utils import *
 from company_information_scraper.app.settings import settings
-from playwright.async_api import async_playwright, Browser, BrowserContext, Page
+from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Locator
 from datetime import datetime, timedelta
 
 
@@ -326,7 +327,7 @@ class Overview:
         # get url-safe-query
         overview = None
         url_safe_query = urllib.parse.urlencode(self.query_params)
-        timeout = aiohttp.ClientTimeout(total=10)
+        timeout = aiohttp.ClientTimeout(total=30)
         endpoint_url = self.request_endpoint + url_safe_query
 
         # custom-summary-function
@@ -698,6 +699,9 @@ class Twitter:
         self.endpoint = None
         self.db_manager = database_manager
         self.session = session
+        self.used_calls = 0
+        self.today = datetime.today()
+        self.last_6_month = last_6_month = self.today - relativedelta(months=6)
 
     async def post_init(self):
         await self.db_manager.initialize()
@@ -708,16 +712,16 @@ class Twitter:
         """
         # First of all get the calls_made and max_threshold
         twt_table = Table(name = 'twitter_api', condition = {'api_name': 'twt__1'})
-        calls_made = await self.db_manager.get_used_calls(table = twt_table)
+        self.used_calls = await self.db_manager.get_used_calls(table = twt_table)
 
         select_list = await self.db_manager.select(twt_table, select_column = ["total_calls"])
 
         max_calls = int(select_list[0]['total_calls']) # => Convert from asyncpg.Record -- to --> int()
 
-        if calls_made >= max_calls:
+        if self.used_calls >= max_calls:
             logger.exception("Maximum twttr_api api calls quota reached =, can't make more requests")
         else:
-            logger.warning(f"Can make calls to twttr_api, calls_that_can_be_made = {max_calls - calls_made}")
+            logger.warning(f"Can make calls to twttr_api, calls_that_can_be_made = {max_calls - self.used_calls}")
 
         # Initialize API specific tuned settings
         self.endpoint = "https://twitter241.p.rapidapi.com/search-v2"
@@ -793,10 +797,621 @@ class Twitter:
         logger.info(f"Raw tweet response -\n{output_json}")
         output = extract_tweets(output_json)
 
+        # Increment the used_calls
+        self.used_calls += 1
+
+        post_01 = Table(
+            name = "twitter_api",
+            data = {"calls_made": self.used_calls},
+            condition = {"api_name": "twt__1"}
+        )
+
+        await self.db_manager.update(post_01)
         return output
     
     async def twt__2(self):
         """
-        Second twitter API to get tweets - Threshold : 500 requests / MO (twitter_api_unofficial)
+        Second twitter API to get tweets - Threshold : 1000 requests / MO (twitter_api_unofficial, rapid api)
         """
+        # First of all get the calls_made and max_threshold
+        twt_table = Table(name = 'twitter_api', condition = {'api_name': 'twt__2'})
+        self.used_calls = await self.db_manager.get_used_calls(table = twt_table)
+
+        select_list = await self.db_manager.select(twt_table, select_column = ["total_calls"])
+
+        max_calls = int(select_list[0]['total_calls']) # => Convert from asyncpg.Record -- to --> int()
+
+        if self.used_calls >= max_calls:
+            logger.exception("Maximum twttr_api api calls quota reached =, can't make more requests")
+        else:
+            logger.warning(f"Can make calls to twttr_api, calls_that_can_be_made = {max_calls - self.used_calls}")
         
+        # Initialize API specific tuned settings
+        self.endpoint = "https://twitter-api45.p.rapidapi.com/search.php"
+
+        self.headers = {
+            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-host": "twitter-api45.p.rapidapi.com"
+        }
+
+        self.query_params = {
+            "query": f'("{self.company}" OR "{self.company} inc") OR ("ceo of {self.company}" OR "{self.company} ceo") OR ("{self.job_title}" AND ("{self.company}" OR "{self.company} inc")) -filter:retweets lang:en',
+            "search_type": "Top"
+        }
+
+        response = await self.session.get(url = self.endpoint, headers = self.headers, params = self.query_params)
+
+        def extract_tweets(output_dict):
+            tweets = []
+            # traverse  through the timeline to extract tweets
+            for tweet in output_dict.get("timeline", []):
+                if tweet.get("type") == "tweet":
+                    # extract tweet information
+                    tweet_info = {
+                        "tweet_id": tweet.get("tweet_id", ""),
+                        "text": tweet.get("text", ""),
+                        "created_at": tweet.get("created_at", ""),
+                        "screen_name": tweet.get("screen_name", ""),
+                        "source": tweet.get("source", ""),
+                        "lang": tweet.get("lang", ""),
+                        "conversation_id": tweet.get("conversation_id", ""),
+                        "retweets": tweet.get("retweets", 0),
+                        "replies": tweet.get("replies", 0),
+                        "quotes": tweet.get("quotes", 0),
+                        "favorites": tweet.get("favorites", 0),
+                        "bookmarks": tweet.get("bookmarks", 0),
+                        "views": tweet.get("views", "0"),
+                        "hashtags": [hashtag.get("text") for hashtag in tweet.get("entities", {}).get("hashtags", [])],
+                        "mentions": [
+                            {
+                                "id": mention.get("id_str", ""),
+                                "name": mention.get("name", ""),
+                                "screen_name": mention.get("screen_name", ""),
+                            }
+                            for mention in tweet.get("entities", {}).get("user_mentions", [])
+                        ],
+                        "urls": [
+                            {
+                                "url": url.get("url", ""),
+                                "expanded_url": url.get("expanded_url", ""),
+                                "display_url": url.get("display_url", ""),
+                            }
+                            for url in tweet.get("entities", {}).get("urls", [])
+                        ],
+                        "media": [
+                            {
+                                "type": media.get("type", ""),
+                                "url": media.get("media_url_https", ""),
+                                "video_info": media.get("video_info", {}),
+                                "sizes": media.get("sizes", {}),
+                            }
+                            for media in tweet.get("entities", {}).get("media", [])
+                        ],
+                        "user_info": {
+                            "screen_name": tweet.get("user_info", {}).get("screen_name", ""),
+                            "name": tweet.get("user_info", {}).get("name", ""),
+                            "description": tweet.get("user_info", {}).get("description", ""),
+                            "followers_count": tweet.get("user_info", {}).get("followers_count", 0),
+                            "friends_count": tweet.get("user_info", {}).get("friends_count", 0),
+                            "verified": tweet.get("user_info", {}).get("verified", False),
+                            "avatar": tweet.get("user_info", {}).get("avatar", ""),
+                        },
+                    }
+                    tweets.append(tweet_info)
+            return tweets
+        
+        output_json = await response.json()
+        output = extract_tweets(output_json)
+
+        # Increment the used_calls
+        self.used_calls += 1
+
+        post_01 = Table(
+            name = "twitter_api",
+            data = {"calls_made": self.used_calls},
+            condition = {"api_name": "twt__2"}
+        )
+
+        await self.db_manager.update(post_01)
+        return output
+
+    async def twt__3(self):
+        """
+        Third twitter API to get tweets - Threshold : 300 requests / MO (twitter_aio, rapid api)
+        """
+        # First of all get the calls_made and max_threshold
+        twt_table = Table(name = 'twitter_api', condition = {'api_name': 'twt__3'})
+        self.used_calls = await self.db_manager.get_used_calls(table = twt_table)
+
+        select_list = await self.db_manager.select(twt_table, select_column = ["total_calls"])
+
+        max_calls = int(select_list[0]['total_calls']) # => Convert from asyncpg.Record -- to --> int()
+
+        if self.used_calls >= max_calls:
+            logger.exception("Maximum twttr_api api calls quota reached =, can't make more requests")
+        else:
+            logger.warning(f"Can make calls to twttr_api, calls_that_can_be_made = {max_calls - self.used_calls}")
+        
+        # Initialize API specific tuned settings
+        search_filter = f'%28%22{self.company}%22%29+OR+%28%28%22{self.company}%22%29+%28%22{self.job_title}%22+OR+hiring+OR+careers+OR+vacancy+OR+opening+OR+%22we%27re+hiring%22%29%29+-is%3Aretweet+lang%3Aen'
+        self.endpoint = f"https://twitter-aio.p.rapidapi.com/search/{self.company}+{self.job_title}"
+
+        self.headers = {
+            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-host": "twitter-aio.p.rapidapi.com"
+        }
+
+        last_6_month = self.last_6_month.strftime(format="%Y-%m-%d")
+
+        from datetime import date
+        import json
+        filters =  {
+            "lang": "en",
+            "since": last_6_month,
+            "until": date.today().isoformat()   
+        }
+
+        self.query_params = {"count": str(self.limit),"category":"Top", "filters": json.dumps(filters), "includeTimestamp":"true"}
+        logger.info(self.query_params)
+        response = await self.session.get(url = self.endpoint, headers = self.headers, params = self.query_params)
+
+        def extract_tweets(output_json):
+            tweet_data = []
+            # traverse through the timeline entries
+            outer_entries = output_json.get("entries", [])
+            for entry in outer_entries:
+                # traverse inner entries
+                entries = entry.get('entries', [])
+                for entry in entries:
+                    content = entry.get("content", {})
+                    if content.get("entryType") == "TimelineTimelineItem":
+                        item_content = content.get("itemContent", {})
+
+                        if item_content.get("itemType") == "TimelineTweet":
+                            tweet_result = item_content.get("tweet_results", {}).get("result", {})
+                            tweet_legacy = tweet_result.get("legacy", {})
+                            user_result = tweet_result.get("core", {}).get("user_results", {}).get("result", {})
+                            user_legacy = user_result.get("legacy", {})
+
+                            # Filter tweets based on creation date 
+                            created_at = tweet_legacy.get("created_at", "")
+
+                            # Extract tweet information
+                            tweet_info = {
+                                "tweet_id": tweet_legacy.get("id_str", ""),
+                                "text": tweet_legacy.get("full_text", ""),
+                                "created_at": created_at,
+                                "conversation_id": tweet_legacy.get("conversation_id_str", ""),
+                                "retweets": tweet_legacy.get("retweet_count", 0),
+                                "replies": tweet_legacy.get("reply_count", 0),
+                                "quotes": tweet_legacy.get("quote_count", 0),
+                                "favorites": tweet_legacy.get("favorite_count", 0),
+                                "lang": tweet_legacy.get("lang", ""),
+                                "source": tweet_legacy.get("source", ""),
+                                "hashtags": [hashtag.get("text") for hashtag in tweet_legacy.get("entities", {}).get("hashtags", [])],
+                                "mentions": [
+                                    {
+                                        "id": mention.get("id_str", ""),
+                                        "name": mention.get("name", ""),
+                                        "screen_name": mention.get("screen_name", ""),
+                                    }
+                                    for mention in tweet_legacy.get("entities", {}).get("user_mentions", [])
+                                ],
+                                "urls": [
+                                    {
+                                        "url": url.get("url", ""),
+                                        "expanded_url": url.get("expanded_url", ""),
+                                        "display_url": url.get("display_url", ""),
+                                    }
+                                    for url in tweet_legacy.get("entities", {}).get("urls", [])
+                                ],
+                                "media": [
+                                    {
+                                        "type": media.get("type", ""),
+                                        "url": media.get("media_url_https", ""),
+                                        "sizes": media.get("sizes", {}),
+                                    }
+                                    for media in tweet_legacy.get("extended_entities", {}).get("media", [])
+                                ],
+                            }
+
+                            # Extract user information
+                            user_info = {
+                                "user_id": user_legacy.get("id_str", ""),
+                                "name": user_legacy.get("name", ""),
+                                "screen_name": user_legacy.get("screen_name", ""),
+                                "description": user_legacy.get("description", ""),
+                                "followers_count": user_legacy.get("followers_count", 0),
+                                "friends_count": user_legacy.get("friends_count", 0),
+                                "statuses_count": user_legacy.get("statuses_count", 0),
+                                "verified": user_legacy.get("verified", False),
+                                "profile_image_url": user_legacy.get("profile_image_url_https", ""),
+                                "profile_banner_url": user_legacy.get("profile_banner_url", ""),
+                            }
+
+                            # Combine tweet and user information
+                            tweet_info["user_info"] = user_info
+                            tweet_data.append(tweet_info)
+            return tweet_data
+        
+        output_json = await response.json()
+        output = extract_tweets(output_json)
+
+        # Increment the used_calls
+        self.used_calls += 1
+
+        post_01 = Table(
+            name = "twitter_api",
+            data = {"calls_made": self.used_calls},
+            condition = {"api_name": "twt__3"}
+        )
+
+        await self.db_manager.update(post_01)
+        return output
+    
+    async def twt__4(self):
+        """
+        Fourth twitter API to get tweets - Threshold : 500 requests / MO (old_bird, rapid api)
+        """
+        # First of all get the calls_made and max_threshold
+        twt_table = Table(name = 'twitter_api', condition = {'api_name': 'twt__4'})
+        self.used_calls = await self.db_manager.get_used_calls(table = twt_table)
+
+        select_list = await self.db_manager.select(twt_table, select_column = ["total_calls"])
+
+        max_calls = int(select_list[0]['total_calls']) # => Convert from asyncpg.Record -- to --> int()
+
+        if self.used_calls >= max_calls:
+            logger.exception("Maximum twt__4 api calls quota reached =, can't make more requests")
+        else:
+            logger.warning(f"Can make calls to twt__4, calls_that_can_be_made = {max_calls - self.used_calls}")
+        
+        # Initialize API specific tuned settings
+        self.endpoint = "https://twitter154.p.rapidapi.com/search/search"
+
+        self.headers = {
+            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-host": "twitter154.p.rapidapi.com"
+        }
+
+        self.query_params = {
+            'query': f'("{self.company}" OR "{self.company} inc") OR ("ceo of {self.company}" OR "{self.company} ceo") OR ("{self.job_title}" AND ("{self.company}" OR "{self.company} inc")) -filter:retweets lang:en',
+            'section': 'top',
+            'min_retweets': 1,
+            'min_likes': 1,
+            'limit': self.limit,
+            'start_date': self.last_6_month.strftime(format="%Y-%m-%d"),
+            'language': 'en',
+            'end_date': self.today.strftime(format="%Y-%m-%d")
+        }
+
+        response = await self.session.get(url = self.endpoint, headers = self.headers, params = self.query_params)
+        
+        def extract_tweets(output_dict):
+            tweets = []
+            tweet_key = output_dict.get('tweets', {})
+            results = tweet_key.get('results', [])
+            # Iterate through the results
+            for tweet in results:
+                # Extract tweet information
+                tweet_info = {
+                    "tweet_id": tweet.get("tweet_id", ""),
+                    "creation_date": tweet.get("creation_date", ""),
+                    "text": tweet.get("text", ""),
+                    "language": tweet.get("language", ""),
+                    "favorite_count": tweet.get("favorite_count", 0),
+                    "retweet_count": tweet.get("retweet_count", 0),
+                    "reply_count": tweet.get("reply_count", 0),
+                    "quote_count": tweet.get("quote_count", 0),
+                    "views": tweet.get("views", 0),
+                    "video_view_count": tweet.get("video_view_count", None),
+                    "source": tweet.get("source", ""),
+                    "conversation_id": tweet.get("conversation_id", ""),
+                    "in_reply_to_status_id": tweet.get("in_reply_to_status_id", None),
+                    "quoted_status_id": tweet.get("quoted_status_id", None),
+                    "expanded_url": tweet.get("expanded_url", ""),
+                    "media": [],
+                    "videos": [],
+                }
+
+                # Extract media information
+                extended_entities = tweet.get("extended_entities", {}).get("media", [])
+                for media in extended_entities:
+                    media_info = {
+                        "type": media.get("type", ""),
+                        "url": media.get("media_url_https", ""),
+                        "display_url": media.get("display_url", ""),
+                        "expanded_url": media.get("expanded_url", ""),
+                        "sizes": media.get("sizes", {}),
+                        "video_info": media.get("video_info", {}),
+                    }
+                    if media_info["type"] == "video":
+                        tweet_info["videos"].append(media_info)
+                    else:
+                        tweet_info["media"].append(media_info)
+
+                # Extract user information
+                user = tweet.get("user", {})
+                user_info = {
+                    "user_id": user.get("user_id", ""),
+                    "username": user.get("username", ""),
+                    "name": user.get("name", ""),
+                    "creation_date": user.get("creation_date", ""),
+                    "follower_count": user.get("follower_count", 0),
+                    "following_count": user.get("following_count", 0),
+                    "favourites_count": user.get("favourites_count", 0),
+                    "listed_count": user.get("listed_count", 0),
+                    "is_verified": user.get("is_verified", False),
+                    "is_blue_verified": user.get("is_blue_verified", False),
+                    "profile_pic_url": user.get("profile_pic_url", ""),
+                    "profile_banner_url": user.get("profile_banner_url", ""),
+                    "description": user.get("description", ""),
+                    "external_url": user.get("external_url", ""),
+                    "number_of_tweets": user.get("number_of_tweets", 0),
+                    "location": user.get("location", ""),
+                }
+
+                # Combine tweet and user information
+                tweet_info["user_info"] = user_info
+                tweets.append(tweet_info)
+            return tweets
+        
+        # Increment the used_calls
+        self.used_calls += 1
+
+        post_01 = Table(
+            name = "twitter_api",
+            data = {"calls_made": self.used_calls},
+            condition = {"api_name": "twt__4"}
+        )
+
+        await self.db_manager.update(post_01)
+        output_json = await response.json()
+        output = extract_tweets(output_json)
+        if not output:
+            return output_json
+        return output
+    
+    
+    async def twt__5(self):
+        """
+        Fifth twitter API to get tweets - Threshold : 100 requests / MO (twitter_x_api, rapid api)
+        """
+        # First of all get the calls_made and max_threshold
+        twt_table = Table(name = 'twitter_api', condition = {'api_name': 'twt__5'})
+        self.used_calls = await self.db_manager.get_used_calls(table = twt_table)
+
+        select_list = await self.db_manager.select(twt_table, select_column = ["total_calls"])
+
+        max_calls = int(select_list[0]['total_calls']) # => Convert from asyncpg.Record -- to --> int()
+
+        if self.used_calls >= max_calls:
+            logger.exception("Maximum twt__5 api calls quota reached =, can't make more requests")
+        else:
+            logger.warning(f"Can make calls to twt__5, calls_that_can_be_made = {max_calls - self.used_calls}")
+        
+        # Initialize API specific tuned settings
+        self.endpoint = "https://twitter-x-api.p.rapidapi.com/api/search/top"
+
+        self.headers = {
+            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-host": "twitter-x-api.p.rapidapi.com"
+        }
+
+        self.query_params = {
+            "keyword": "apple ceo",
+            "count": self.limit,
+            "is_simplify":"true"
+        }
+
+        response = await self.session.get(url = self.endpoint, headers = self.headers, params = self.query_params)
+        output_json = await response.json()
+
+        # Increment the used_calls
+        self.used_calls += 1
+
+        post_01 = Table(
+            name = "twitter_api",
+            data = {"calls_made": self.used_calls},
+            condition = {"api_name": "twt__5"}
+        )
+
+        await self.db_manager.update(post_01)
+        return output_json
+
+@dataclass
+class Salary:
+    """
+    Orchestrator to get salary data and perform related operations
+    """
+    company: str
+    job_title: str
+    location: str
+    db_manager: DatabaseManager
+
+    def __post_init__(self):
+        # Authentication states would be rotated
+        self.authentication_states = [
+            {
+            'sites': ['glassdoor'],
+            'proxy': "http://14ad2a1da701b:68666fb905@185.124.56.138:12323",
+            'header': {
+                    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+                    'sec-ch-ua-mobile': '?0',
+                    'sec-ch-ua-platform': '"Linux"',
+                    'upgrade-insecure-requests': '1',
+                    'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+                    'sec-fetch-site': 'same-site',
+                    'sec-fetch-mode': 'navigate',
+                    'sec-fetch-user': '?1',
+                    'sec-fetch-dest': 'document',
+                    'accept-encoding': 'gzip, deflate, br, zstd',
+                    'accept-language': 'en-US'
+                },
+            'auth_state': 'gd_state_1.json'
+            }
+        ]
+    
+        self.used_calls = 0
+        self.base_url = "https://www.glassdoor.com"
+        self.timeout = 150000
+
+        self.browser: Browser = None
+        self.context: BrowserContext = None
+        self.page: Page = None
+
+        self.bahivior_sim = HumanBehaviorSimulator()
+        
+    
+    async def initialize_context(self):
+        """
+        Initialize playwright context with all the necessary configurations
+        """
+        playwright = await async_playwright().start()
+        browser_args = [
+            '--no-sandbox',
+            '--disable-blink-features=AutomationControlled',
+            '--disable-extensions',
+            "--disable-infobars",
+        ]
+
+        launch_options = {
+            "headless": False,
+            "args": browser_args,
+        }
+
+        # Get a Two-Step-Randomized Authentication State
+        auth_state = random.shuffle(random.sample(self.authentication_states, k = len(self.authentication_states)))
+
+        launch_options["proxy"] = {
+            # Two-Step-Randomization
+            "server": auth_state['proxy'],
+            "username": settings.proxy_username,
+            "password": settings.proxy_password,
+        }
+
+        # Two-Step-Randomization
+        header = auth_state['header']
+
+
+        self.browser = await playwright.chromium.launch(**launch_options, slow_mo=50)
+
+        header['Connection'] = 'keep-alive'
+
+
+        self.context = await self.browser.new_context(
+            extra_http_headers=header,
+            user_agent=header["user-agent"],
+            viewport={"width": 1920, "height": 1080},
+            locale = "en-US",
+            timezone_id="Asia/Kolkata",
+            storage_state= auth_state["auth_state"]
+        )
+        self.page = await self.context.new_page()
+
+        # Add stealth modifications
+        await self.context.add_init_script("""        
+            //Webdriver Test
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => false,
+            });
+            //connection.rtt Test
+            Object.defineProperty(navigator.connection, 'rtt', {
+                get: () => 50,
+            });
+            //Plugins Length Test
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => {
+                    var ChromiumPDFPlugin = {};
+                    ChromiumPDFPlugin.__proto__ = PluginArray.prototype;
+                    return [ChromiumPDFPlugin];
+                },
+            });
+            });
+        """)
+    
+    async def company_search(self):
+        """
+        Perform company search on glassdoor and get the correct company's glassdoor page
+        """
+        await self.page.goto("https://www.glassdoor.com", timeout = self.timeout, wait_until = 'networkidle')
+        await self.page.wait_for_load_state("networkidle", timeout = self.timeout)
+
+        # 1st child extraction JS
+        one_child_js = "el => el.childNodes[0].textContent.trim()"
+
+        search_box = self.page.locator("button[data-test='search-button']")
+        if await search_box.count() > 0:
+            # click the search box
+            await search_box.click()
+            await asyncio.sleep(random.uniform(1, 1.8))
+            await search_box.press_sequentially(self.company, delay = 150)
+
+            # Look for the keyword search container => [focus on submit button]
+            keyword_container = self.page.locator("div[data-test='keyword-search-input-container']")
+            if await keyword_container.count() > 0:
+                # Press Enter button
+                await self.page.keyboard.press("Enter")
+
+        # Check out the search results
+        async def parse_results(page: Page)->List[Dict[str, Any]]:
+            result_wrap = page.locator("div[class*='Results_container']")
+            result = []
+            if await result_wrap.count() > 0:
+                company_module = result_wrap.locator("div[data-test='companies-module']")
+                if await company_module.count() > 0:
+                    # Get all the company's cards
+                    company_cards = company_module.locator("div[data-test='company-card']")
+                    card_count = await company_cards.count()
+                    for i in range(card_count):
+                        card = {}
+                        company_card = company_cards.nth(i)
+                        employer_container = company_card.locator("a div[class*='employerContainer']")
+                        if await employer_container.count() > 0:
+                            # Extract three criterias to judge validity
+                            employer_name = employer_container.locator("div[class*='employerNameContainer']")
+                            spans = employer_name.locator("span")
+                            span_count = await spans.count()
+                            # First Criteria - name, rating
+                            if span_count > 0:
+                                company_name = await spans.nth(0).inner_text()
+                                card['company_name'] = company_name if company_name else ''
+                                rating = await spans.nth(1).evaluate(one_child_js)
+                                card['rating'] = float(rating) if rating else 0.0
+                            # Second criteria - jobs, reviews, salaries
+                            company_card_info = company_card.locator("div[class*='companyInfoContainer']")
+                            if await company_card_info.count() > 0:
+                                details_div = company_card_info.locator("div")
+                                div_count = await details_div.count()
+                                if div_count > 0: # In general => 3 [For simplicity => used a loop, this is a constant one O(1)]
+                                    for j in range(div_count): 
+                                        div = details_div.nth(j)
+                                        # Extra check - ALways two spans
+                                        spans = div.locator("span")
+                                        if await spans.count() == 2:
+                                            # Proceed ... 1st span => value, 2nd span => key
+                                            value = await spans.nth(0).inner_text()
+                                            if 'K' in value:
+                                                value = float(value.strip().replace('K','')) * 1000
+                                            else:
+                                                value = float(value) if value else 0.0
+                                            key = await spans.nth(1).inner_text()
+                                            card[key] = value
+                                            
+                            result.append(card)
+            return result
+        
+        result_cards = await parse_results(self.page)
+        return result_cards
+
+
+
+
+
+
+            
+
+
+
+            
