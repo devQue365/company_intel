@@ -1,0 +1,15 @@
+requests
+playwright
+asyncpg
+aiohttp
+dotenv
+pydantic_settings
+colorama
+fastapi
+matplotlib
+pyperclip
+uvicorn
+yfinance
+python-dateutil
+feedparser
+scikit-learn
