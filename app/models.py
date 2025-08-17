@@ -994,7 +994,7 @@ class Twitter:
         self.endpoint = "https://twitter241.p.rapidapi.com/search-v2"
 
         self.headers = {
-            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-key": settings.rapid_api_key,
             "x-rapidapi-host": "twitter241.p.rapidapi.com"
         }
 
@@ -1112,7 +1112,7 @@ class Twitter:
         self.endpoint = "https://twitter-api45.p.rapidapi.com/search.php"
 
         self.headers = {
-            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-key": settings.rapid_api_key,
             "x-rapidapi-host": "twitter-api45.p.rapidapi.com"
         }
 
@@ -1220,7 +1220,7 @@ class Twitter:
         self.endpoint = f"https://twitter-aio.p.rapidapi.com/search/{encoded_query}"
 
         self.headers = {
-            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-key": settings.rapid_api_key,
             "x-rapidapi-host": "twitter-aio.p.rapidapi.com"
         }
 
@@ -1353,7 +1353,7 @@ class Twitter:
         self.endpoint = "https://twitter154.p.rapidapi.com/search/search"
 
         self.headers = {
-            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-key": settings.rapid_api_key,
             "x-rapidapi-host": "twitter154.p.rapidapi.com"
         }
 
@@ -1477,7 +1477,7 @@ class Twitter:
         self.endpoint = "https://twitter283.p.rapidapi.com/Search"
 
         self.headers = {
-            "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
+            "x-rapidapi-key": settings.rapid_api_key,
             "x-rapidapi-host": "twitter283.p.rapidapi.com"
         }
 
