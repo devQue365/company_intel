@@ -571,7 +571,7 @@ class Overview:
 
                             rating_fields = rating.locator("p").nth(0)
                             if await rating_fields.count() > 0:
-                                rating_fields = await rating_fields.inner_texts()
+                                rating_fields = await rating_fields.inner_text()
                             # Refine rating_fields
                             rating_keys = [key.lower().strip().replace(' ', '_').replace('&', 'and').replace(',', '').replace('/', '_') for key in rating_keys if key.strip()]
                             ratings = dict(zip(rating_keys, rating_fields))
