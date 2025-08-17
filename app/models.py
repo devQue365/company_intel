@@ -926,12 +926,12 @@ class Twitter:
     """
     Tweet Managment Via External APIs
     """
-    def __init__(self, company: str, job_title: str, limit: int, database_manager: DatabaseManager, session: aiohttp.ClientSession):
+    def __init__(self, company: str, limit: int, database_manager: DatabaseManager, session: aiohttp.ClientSession):
         """All necessary post initializations"""
         # Different APIs, different configs
         self.company = company
-        self.job_title = job_title
         self.limit = limit
+
         # Some global params
         self.conn = None
         self.headers = None
@@ -943,7 +943,10 @@ class Twitter:
         self.today = datetime.today()
         self.last_6_month = last_6_month = self.today - relativedelta(months=6)
 
-    async def post_init(self):
+    async def initialize_database_session(self):
+        """
+        Initialize database manager session
+        """
         await self.db_manager.initialize()
 
     async def twt__1(self):
@@ -974,69 +977,84 @@ class Twitter:
         self.query_params = {
             'type': 'Top',
             'count': self.limit,
-            'query': f'("{self.company}" OR "{self.company} inc") OR ("ceo of {self.company}" OR "{self.company} ceo") OR ("{self.job_title}" AND ("{self.company}" OR "{self.company} inc")) -filter:retweets lang:en',
+            'query': f'{self.company} latest news -filter:retweets lang:en',
         }
         
 
         response = await self.session.get(url = self.endpoint, headers = self.headers, params = self.query_params)
-
-        def extract_tweets(output_dict):
-            """
-            Extract valuable fields from the API response
-            """
-            tweets = []
-            # navigate through the timeline instructions
-            instructions = output_dict.get('result', {}).get('timeline', {}).get('instructions', [])
-            for instruction in instructions:
-                entries = instruction.get('entries', [])
-                for entry in entries:
-                    content = entry.get('content', {})
-                    if content.get('entryType') == 'TimelineTimelineItem':
-                        item_content = content.get('itemContent', {})
-                        if item_content.get('itemType') == 'TimelineTweet':
-                            tweet_result = item_content.get('tweet_results', {}).get('result', {})
-                            tweet_legacy = tweet_result.get('legacy', {})
-                            user_result = tweet_result.get('core', {}).get('user_results', {}).get('result', {})
-                            user_legacy = user_result.get('legacy', {})
-                            # get the text from dictionary - get partally decoded json
-                            text = tweet_legacy.get('full_text', '')
-                            def makeSense(text):
-                                # step_1 : remove other escape sequences like '\n','\r',\v','\t' from cleaned_text
-                                cleaned_text = re.sub(r'[\n\r\t\v]+', ' ', text)
-                                # step_2: remove any remaining spaces
-                                cleaned_text = cleaned_text.strip()
-                                return cleaned_text
-                            text = makeSense(text)
-                            # Extract tweet information
-                            tweet_info = {
-                                "tweet_id": tweet_legacy.get('id_str', ''),
-                                "text": text,
-                                "created_at": tweet_legacy.get('created_at', ''),
-                                "hashtags": [hashtag.get('text') for hashtag in tweet_legacy.get('entities', {}).get('hashtags', [])],
-                                "mentions": [mention.get('screen_name') for mention in tweet_legacy.get('entities', {}).get('user_mentions', [])],
-                                "urls": [url.get('expanded_url') for url in tweet_legacy.get('entities', {}).get('urls', [])],
-                                "media": [media.get('media_url_https') for media in tweet_legacy.get('entities', {}).get('media', [])],
-                                "retweet_count": tweet_legacy.get('retweet_count', 0),
-                                "favorite_count": tweet_legacy.get('favorite_count', 0),
-                                "lang": tweet_legacy.get('lang', ''),
-                                "source": tweet_legacy.get('source', ''),
-                                "is_quote_status": tweet_legacy.get('is_quote_status', False),
-                                "quote_count": tweet_legacy.get('quote_count', 0),
-                                "reply_count": tweet_legacy.get('reply_count', 0),
-                                "user_id": user_legacy.get('id_str', ''),
-                                "user_screen_name": user_legacy.get('screen_name', ''),
-                                "user_name": user_legacy.get('name', ''),
-                                "user_verified": user_legacy.get('verified', False),
-                                "user_followers_count": user_legacy.get('followers_count', 0),
-                                "user_profile_image": user_legacy.get('profile_image_url_https', ''),
-                            }
-                            tweets.append(tweet_info)
-            return tweets
         
+        def summarize(json_data):
+            tweets = []
+            # Example for Twitter API v2-like structure (adapt for other APIs)
+            # Traverse entries in timeline
+            instructions = (
+                json_data
+                .get("result", {})
+                .get("timeline", {})
+                .get("instructions", [])
+            )
+            for instr in instructions:
+                for entry in instr.get("entries", []):
+                    content = entry.get("content", {})
+                    # Only process tweet entries
+                    if content.get("entryType") == "TimelineTimelineItem":
+                        item_content = content.get("itemContent", {})
+                        tweet_result = (
+                            item_content.get("tweet_results", {})
+                            .get("result", {})
+                        )
+                        tweet = tweet_result.get("tweet", tweet_result)
+                        user_result = (
+                            tweet.get("core", {})
+                            .get("user_results", {})
+                            .get("result", {})
+                        )
+                        # Extract media
+                        media_list = []
+                        entities = tweet.get("legacy", {}).get("entities", {})
+                        for media in entities.get("media", []):
+                            media_list.append({
+                                "type": media.get("type"),
+                                "url": media.get("media_url_https")
+                            })
+                        # Also check extended_entities for more media
+                        for media in tweet.get("legacy", {}).get("extended_entities", {}).get("media", []):
+                            media_list.append({
+                                "type": media.get("type"),
+                                "url": media.get("media_url_https")
+                            })
+                        # Build unified tweet dict
+                        tweets.append({
+                            "tweet_id": tweet.get("rest_id") or tweet.get("id_str"),
+                            "created_at": tweet.get("legacy", {}).get("created_at"),
+                            "text": tweet.get("legacy", {}).get("full_text"),
+                            "media": media_list,
+                            "likes": tweet.get("legacy", {}).get("favorite_count"),
+                            "retweets": tweet.get("legacy", {}).get("retweet_count"),
+                            "replies": tweet.get("legacy", {}).get("reply_count"),
+                            "views": int(tweet.get("views", {}).get("count", 0)),
+                            "source": tweet.get("source"),
+                            "user": {
+                                "user_id": user_result.get("rest_id"),
+                                "username": user_result.get("core", {}).get("screen_name"),
+                                "name": user_result.get("core", {}).get("name"),
+                                "profile_pic_url": user_result.get("avatar", {}).get("image_url"),
+                                "profile_banner_url": user_result.get("legacy", {}).get("profile_banner_url"),
+                                "follower_count": user_result.get("legacy", {}).get("followers_count"),
+                                "following_count": user_result.get("legacy", {}).get("friends_count"),
+                                "description": user_result.get("legacy", {}).get("description"),
+                                "external_url": (
+                                    user_result.get("legacy", {}).get("entities", {})
+                                    .get("url", {}).get("urls", [{}])[0].get("expanded_url", "")
+                                )
+                            }
+                        })
+            return tweets
+
         output_json = await response.json()
         logger.info(f"Raw tweet response -\n{output_json}")
-        output = extract_tweets(output_json)
-
+        output = summarize(output_json)
+    
         # Increment the used_calls
         self.used_calls += 1
 
@@ -1153,7 +1171,7 @@ class Twitter:
         )
 
         await self.db_manager.update(post_01)
-        return output
+        return output_json
 
     async def twt__3(self):
         """
@@ -1173,8 +1191,9 @@ class Twitter:
             logger.warning(f"Can make calls to twttr_api, calls_that_can_be_made = {max_calls - self.used_calls}")
         
         # Initialize API specific tuned settings
-        search_filter = f'%28%22{self.company}%22%29+OR+%28%28%22{self.company}%22%29+%28%22{self.job_title}%22+OR+hiring+OR+careers+OR+vacancy+OR+opening+OR+%22we%27re+hiring%22%29%29+-is%3Aretweet+lang%3Aen'
-        self.endpoint = f"https://twitter-aio.p.rapidapi.com/search/{self.company}+{self.job_title}"
+        search_filter = f'{self.company} latest news -filter:retweets lang:en'
+        encoded_query = urllib.parse.quote(search_filter)
+        self.endpoint = f"https://twitter-aio.p.rapidapi.com/search/{encoded_query}"
 
         self.headers = {
             "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
@@ -1195,7 +1214,7 @@ class Twitter:
         logger.info(self.query_params)
         response = await self.session.get(url = self.endpoint, headers = self.headers, params = self.query_params)
 
-        def extract_tweets(output_json):
+        def summarize(output_json):
             tweet_data = []
             # traverse through the timeline entries
             outer_entries = output_json.get("entries", [])
@@ -1275,7 +1294,7 @@ class Twitter:
             return tweet_data
         
         output_json = await response.json()
-        output = extract_tweets(output_json)
+        output = summarize(output_json)
 
         # Increment the used_calls
         self.used_calls += 1
@@ -1315,7 +1334,7 @@ class Twitter:
         }
 
         self.query_params = {
-            'query': f'("{self.company}" OR "{self.company} inc") OR ("ceo of {self.company}" OR "{self.company} ceo") OR ("{self.job_title}" AND ("{self.company}" OR "{self.company} inc")) -filter:retweets lang:en',
+            'query': f'{self.company} latest news -filter:retweets lang:en',
             'section': 'top',
             'min_retweets': 1,
             'min_likes': 1,
@@ -1415,7 +1434,7 @@ class Twitter:
     
     async def twt__5(self):
         """
-        Fifth twitter API to get tweets - Threshold : 100 requests / MO (twitter_x_api, rapid api)
+        Fifth twitter API to get tweets - Threshold : 500 requests / MO (twitter_api, rapid api)
         """
         # First of all get the calls_made and max_threshold
         twt_table = Table(name = 'twitter_api', condition = {'api_name': 'twt__5'})
@@ -1431,21 +1450,91 @@ class Twitter:
             logger.warning(f"Can make calls to twt__5, calls_that_can_be_made = {max_calls - self.used_calls}")
         
         # Initialize API specific tuned settings
-        self.endpoint = "https://twitter-x-api.p.rapidapi.com/api/search/top"
+        self.endpoint = "https://twitter283.p.rapidapi.com/Search"
 
         self.headers = {
             "x-rapidapi-key": "7ee1c65373msh181b4a01f21d239p1e5ff7jsnc2f07e071e6d",
-            "x-rapidapi-host": "twitter-x-api.p.rapidapi.com"
+            "x-rapidapi-host": "twitter283.p.rapidapi.com"
         }
 
-        self.query_params = {
-            "keyword": "apple ceo",
-            "count": self.limit,
-            "is_simplify":"true"
-        }
+        self.query_params = {"q":f"{self.company} latest news -filter:retweets lang:en","type":"Top","count":f"{self.limit}","safe_search":"true"}
 
         response = await self.session.get(url = self.endpoint, headers = self.headers, params = self.query_params)
+
+        def summarize(json_data):
+            tweets = []
+            # Navigate to entries in the timeline
+            entries = (
+                json_data.get("data", {})
+                .get("search_by_raw_query", {})
+                .get("search_timeline", {})
+                .get("timeline", {})
+                .get("instructions", [])[0]
+                .get("entries", [])
+            )
+            for entry in entries:
+                content = entry.get("content", {})
+                # Only process tweet entries
+                if content.get("__typename") == "TimelineTimelineItem":
+                    tweet_content = content.get("content", {})
+                    tweet_results = tweet_content.get("tweet_results", {})
+                    tweet = tweet_results.get("result", {})
+                    legacy = tweet.get("legacy", {})
+                    user_result = tweet.get("core", {}).get("user_results", {}).get("result", {})
+                    # Media extraction
+                    media = []
+                    for m in legacy.get("extended_entities", {}).get("media", []):
+                        media.append({
+                            "type": m.get("type"),
+                            "url": m.get("media_url_https")
+                        })
+                    # Unified format (like twt__2)
+                    tweet_info = {
+                        "tweet_id": tweet.get("rest_id", ""),
+                        "text": legacy.get("full_text", ""),
+                        "created_at": legacy.get("created_at", ""),
+                        "retweets": legacy.get("retweet_count", 0),
+                        "replies": legacy.get("reply_count", 0),
+                        "quotes": legacy.get("quote_count", 0),
+                        "favorites": legacy.get("favorite_count", 0),
+                        "lang": legacy.get("lang", ""),
+                        "source": legacy.get("source", ""),
+                        "hashtags": [h.get("text") for h in legacy.get("entities", {}).get("hashtags", [])],
+                        "mentions": [
+                            {
+                                "id": m.get("id_str", ""),
+                                "name": m.get("name", ""),
+                                "screen_name": m.get("screen_name", ""),
+                            }
+                            for m in legacy.get("entities", {}).get("user_mentions", [])
+                        ],
+                        "urls": [
+                            {
+                                "url": u.get("url", ""),
+                                "expanded_url": u.get("expanded_url", ""),
+                                "display_url": u.get("display_url", ""),
+                            }
+                            for u in legacy.get("entities", {}).get("urls", [])
+                        ],
+                        "media": media,
+                        "user_info": {
+                            "user_id": user_result.get("rest_id", ""),
+                            "screen_name": user_result.get("core", {}).get("screen_name", ""),
+                            "name": user_result.get("core", {}).get("name", ""),
+                            "description": user_result.get("profile_bio", {}).get("description", ""),
+                            "followers_count": user_result.get("relationship_counts", {}).get("followers", 0),
+                            "friends_count": user_result.get("relationship_counts", {}).get("following", 0),
+                            "verified": user_result.get("verification", {}).get("is_blue_verified", False),
+                            "avatar": user_result.get("avatar", {}).get("image_url", ""),
+                            "profile_banner_url": user_result.get("banner", {}).get("image_url", ""),
+                            "website": user_result.get("website", {}).get("url", ""),
+                        },
+                    }
+                    tweets.append(tweet_info)
+            return tweets
+
         output_json = await response.json()
+
 
         # Increment the used_calls
         self.used_calls += 1
@@ -1457,7 +1546,8 @@ class Twitter:
         )
 
         await self.db_manager.update(post_01)
-        return output_json
+        output = summarize(output_json)
+        return output
 
 @dataclass
 class Salary:
