@@ -334,7 +334,7 @@ class DatabaseManager:
             Table(name = "twitter_api", data = {"api_name": "twt__2", "provider": "twitter_api_unofficial", "total_calls": 1000, "reset_type": 'M'}),
             Table(name = "twitter_api", data = {"api_name": "twt__3", "provider": "twitter_aio", "total_calls": 300, "reset_type": 'M'}),
             Table(name = "twitter_api", data = {"api_name": "twt__4", "provider": "old_bird", "total_calls": 500, "reset_type": 'M'}),
-            Table(name = "twitter_api", data = {"api_name": "twt__5", "provider": "twitter_x_api", "total_calls": 100, "reset_type": 'M'}),
+            Table(name = "twitter_api", data = {"api_name": "twt__5", "provider": "twitter_api", "total_calls": 500, "reset_type": 'M'}),
         ]
         await self.insert_initial_data(initial_data)
             
@@ -572,7 +572,7 @@ class DatabaseManager:
             logger.error(f"{Fore.RED}Failed to perform SELECT {select_column} operation on {table.name} table => Error ({e})")
             raise e
 
-def get_cosine_similarity(query, candidates):
+def get_cosine_similarity(query: str, candidates: List):
     """
     Returns cosine similarity between query and each candidate string.
     
