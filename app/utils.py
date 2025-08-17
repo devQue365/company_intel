@@ -6,13 +6,15 @@ import asyncpg
 import aiohttp
 import random
 from playwright.async_api import Page
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
 from functools import wraps
 from dataclasses import dataclass
 from typing import List, Dict, TextIO, Optional, Any
 from datetime import datetime, timedelta
 from company_information_scraper.app.common_imports import *
 
-__all__ = ["HumanBehaviorSimulator", "HeaderManager", "read_proxies", "ProxyManager", "DatabaseManager", "Table", "Proxy"]
+__all__ = ["HumanBehaviorSimulator", "HeaderManager", "read_proxies", "ProxyManager", "DatabaseManager", "get_cosine_similarity", "get_max_similarity_index", "Table", "Proxy"]
 
 
 # Instantiate logger 
@@ -569,3 +571,30 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"{Fore.RED}Failed to perform SELECT {select_column} operation on {table.name} table => Error ({e})")
             raise e
+
+def get_cosine_similarity(query, candidates):
+    """
+    Returns cosine similarity between query and each candidate string.
+    
+    query: str
+    candidates: list of str
+    """
+    # Combine query with candidates
+    texts = [query] + candidates
+    
+    # Convert to TF-IDF vectors
+    vectorizer = TfidfVectorizer().fit_transform(texts)
+    
+    # Compute cosine similarity matrix
+    cosine_sim_matrix = cosine_similarity(vectorizer[0:1], vectorizer[1:])
+    
+    # Flatten to 1D list
+    scores = cosine_sim_matrix.flatten()
+    
+    return dict(zip(candidates, scores))
+
+def get_max_similarity_index(similarity_dict):
+    max_key = max(similarity_dict, key = similarity_dict.get)
+    # Get the index corresponding to max_key
+    index = list(similarity_dict.keys()).index(max_key)
+    return index
