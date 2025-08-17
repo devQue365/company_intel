@@ -5,6 +5,7 @@ import asyncio
 import asyncpg
 import aiohttp
 import random
+import colorama
 from playwright.async_api import Page
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -12,10 +13,12 @@ from functools import wraps
 from dataclasses import dataclass
 from typing import List, Dict, TextIO, Optional, Any
 from datetime import datetime, timedelta
-from company_information_scraper.app.common_imports import *
+from colorama import Fore, Back, Style
+
 
 __all__ = ["HumanBehaviorSimulator", "HeaderManager", "read_proxies", "ProxyManager", "DatabaseManager", "get_cosine_similarity", "get_max_similarity_index", "Table", "Proxy"]
 
+colorama.init()
 
 # Instantiate logger 
 logger = logging.getLogger("MUTUAL")
