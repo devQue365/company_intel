@@ -49,7 +49,7 @@ class Overview:
         self.authentication_states = [
             {
             'sites': ['glassdoor'],
-            'proxy': "http://14ad2a1da701b:68666fb905@185.124.56.138:12323",
+            'proxy': "http://14ad2a1da701b:68666fb905@161.77.112.131:12323",
             'header': {
                     'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
                     'sec-ch-ua-mobile': '?0',
@@ -287,7 +287,7 @@ class Overview:
 
         
         try:
-            # First check for the elements
+            # First check for the elements => mandatory
             await self.page.wait_for_selector("button[data-test='search-button']", timeout=self.timeout, state='attached')
             await self.page.wait_for_selector("div[data-test='keyword-search-input-container']", timeout=self.timeout, state='attached')
             logger.info(f"{Fore.GREEN}Passed first check => selectors present")
@@ -297,6 +297,20 @@ class Overview:
             # Reload Glassdoor - Prevent lazy loading      
             await self.page.reload(timeout=self.timeout, wait_until='networkidle')
             logger.info(f"{Fore.GREEN}Reloaded site to avoid un interactable elements")
+
+            await asyncio.sleep(3)
+
+            # Check for bad gateway
+            refresh_count = 0
+            while (refresh_count <= 3):
+                bad_gateway = self.page.get_by_role("heading", name = "Bad gateway")
+                if await bad_gateway.count() > 0:
+                    await self.page.reload()
+                    refresh_count += 1
+                else:
+                    break
+
+            await asyncio.sleep(3)
 
             # Again wait until not verified
             await self.page.wait_for_selector("button[data-test='search-button']", timeout=self.timeout, state='attached')
@@ -493,7 +507,10 @@ class Overview:
             nonlocal overview
             
             # Verify whether we are scraping correctly by waiting for the reviews module
-            await self.page.wait_for_selector('div[data-test="employerReviewsModule"]')
+            try:
+                await self.page.wait_for_selector('div[data-test="employerReviewsModule"]')
+            except Exception:
+                pass
 
             # Extract review count, recomendation, CEO Approval
             review_div = self.page.locator('div[data-test="employerReviewsModule"]')
@@ -543,18 +560,22 @@ class Overview:
                 extras = review_div.locator("div[data-test='industry-average-and-distribution']")
                 if await extras.count() > 0:
                     stats = extras.locator("a[class*='review-overview_ratingContainer']")
-                    stat_count = await stats.count()
-                    if stat_count > 0:
-                        rating_keys = stats.locator("p").nth(1)
-                        if await rating_keys.count() > 0:
-                            rating_keys = await rating_keys.inner_text()
-                            rating_fields = stats.locator("p").nth(0)
+                    if await stats.count() > 0:
+                        rating_item = stats.locator("div[class*='ratingItem']")
+                        rating_item_count = await rating_item.count()
+                        for k in range(rating_item_count):
+                            rating = rating_item.nth(k)
+                            rating_keys = rating.locator("p").nth(1)
+                            if await rating_keys.count() > 0:
+                                rating_keys = await rating_keys.inner_text()
+
+                            rating_fields = rating.locator("p").nth(0)
                             if await rating_fields.count() > 0:
                                 rating_fields = await rating_fields.inner_texts()
-                                # Refine rating_fields
-                                rating_keys = [key.lower().strip().replace(' ', '_').replace('&', 'and').replace(',', '').replace('/', '_') for key in rating_keys if key.strip()]
-                                ratings = dict(zip(rating_keys, rating_fields))
-                                overview["company"]["additional_ratings"] = ratings
+                            # Refine rating_fields
+                            rating_keys = [key.lower().strip().replace(' ', '_').replace('&', 'and').replace(',', '').replace('/', '_') for key in rating_keys if key.strip()]
+                            ratings = dict(zip(rating_keys, rating_fields))
+                            overview["company"]["additional_ratings"] = ratings
         
         async def scrape_module_3():
             """
@@ -597,8 +618,11 @@ class Overview:
                 """
                 nonlocal overview
 
-                # Verify whether we are scraping in the right direction or not                                
-                await self.page.wait_for_selector("div[data-brandviews*='company-locations']")
+                # Verify whether we are scraping in the right direction or not  
+                try:                              
+                    await self.page.wait_for_selector("div[data-brandviews*='company-locations']")
+                except Exception:
+                    pass
 
                 overview["locations"] = {}
                 location_section = self.page.locator("div[data-brandviews*='company-locations']")
@@ -1950,7 +1974,10 @@ class Salary:
             nonlocal salary
             # Get the hero-sub-module section
             hero_sub_module = self.page.locator("section[data-test='hero-module']")
-            await self.page.wait_for_selector("section[data-test='hero-module']")
+            try:
+                await self.page.wait_for_selector("section[data-test='hero-module']")
+            except Exception:
+                pass
 
             if await hero_sub_module.count() > 0:
                 logger.info("Found the hero sub module")
@@ -2014,7 +2041,10 @@ class Salary:
             nonlocal salary
             # Get the "pay-breakdown"
             pay_breakdown_module = self.page.locator("section[data-test='breakdown-module']")
-            await self.page.wait_for_selector("section[data-test='breakdown-module']")
+            try:
+                await self.page.wait_for_selector("section[data-test='breakdown-module']")
+            except Exception:
+                pass
             salary['pay_breakdown'] = {}
             if await pay_breakdown_module.count() > 0:
                 logger.info("Found the pay breakdown module !")
@@ -2106,7 +2136,10 @@ class Salary:
 
             # ----------- Get the salaries by demography -----------
             demographics_section = self.page.locator("div[data-test='salaries-by-demographic']")
-            await self.page.wait_for_selector("div[data-test='salaries-by-demographic']")
+            try:
+                await self.page.wait_for_selector("div[data-test='salaries-by-demographic']")
+            except Exception:
+                pass
 
             if await demographics_section.count() > 0:
                 salary['demographics'] = {}
@@ -2159,7 +2192,10 @@ class Salary:
             nonlocal salary
             # Get the Salaries FAQ
             faq_section = self.page.locator("section[data-test='faq-details-module']")
-            await self.page.wait_for_selector("section[data-test='faq-details-module']")
+            try:
+                await self.page.wait_for_selector("section[data-test='faq-details-module']")
+            except Exception:
+                pass
 
             salary['faq'] = []
             if await faq_section.count() > 0:
@@ -2471,7 +2507,10 @@ class Review:
         logger.info("Initializing salary environment")
         '[Step-1] : Go to the reviews tab'
         # Get the tab_module_container
-        await self.page.wait_for_selector("div[class*='tabModuleContainer']")
+        try:
+            await self.page.wait_for_selector("div[class*='tabModuleContainer']")
+        except:
+            pass
         tab_module_container = self.page.locator("div[class*='tabModuleContainer']")
         logger.info("Found tab module container")
 
