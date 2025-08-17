@@ -18,7 +18,7 @@ from dateutil.relativedelta import relativedelta
 from matplotlib_inline.backend_inline import set_matplotlib_formats
 from colorama import Back, Fore, Style
 from dataclasses import dataclass
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Tuple, Optional, Any
 from company_information_scraper.app.utils import *
 from company_information_scraper.app.settings import settings
 from playwright.async_api import async_playwright, Browser, BrowserContext, Page, Locator
@@ -1249,7 +1249,7 @@ class Salary:
                     'accept-encoding': 'gzip, deflate, br, zstd',
                     'accept-language': 'en-US'
                 },
-            'auth_state': 'gd_state_1.json'
+            'auth_state': 'company_information_scraper/app/.auth/gd_state_1.json'
             }
         ]
     
@@ -1262,6 +1262,7 @@ class Salary:
         self.page: Page = None
 
         self.bahivior_sim = HumanBehaviorSimulator()
+
         
     
     async def initialize_context(self):
@@ -1282,7 +1283,8 @@ class Salary:
         }
 
         # Get a Two-Step-Randomized Authentication State
-        auth_state = random.shuffle(random.sample(self.authentication_states, k = len(self.authentication_states)))
+        auth_state = random.sample(self.authentication_states, k = len(self.authentication_states))[0]
+        logger.info(auth_state)
 
         launch_options["proxy"] = {
             # Two-Step-Randomization
@@ -1335,18 +1337,53 @@ class Salary:
         """
         Perform company search on glassdoor and get the correct company's glassdoor page
         """
-        await self.page.goto("https://www.glassdoor.com", timeout = self.timeout, wait_until = 'networkidle')
-        await self.page.wait_for_load_state("networkidle", timeout = self.timeout)
+        # Navigate to glassdoor and initiate automated scraping
+        await self.page.goto("https://www.glassdoor.com", timeout = self.timeout, wait_until = 'load')
+        
+        logger.info(f"Pre verification url : {self.page.url}")
+
+        
+        try:
+            # First check for the elements
+            await self.page.wait_for_selector("button[data-test='search-button']", timeout=self.timeout, state='attached')
+            await self.page.wait_for_selector("div[data-test='keyword-search-input-container']", timeout=self.timeout, state='attached')
+            logger.info(f"{Fore.GREEN}Passed first check => selectors present")
+
+            await asyncio.sleep(random.uniform(1.8, 2.4))
+
+            # Reload Glassdoor - Prevent lazy loading      
+            await self.page.reload(timeout=self.timeout, wait_until='networkidle')
+            logger.info(f"{Fore.GREEN}Reloaded site to avoid un interactable elements")
+
+            # Again wait until not verified
+            await self.page.wait_for_selector("button[data-test='search-button']", timeout=self.timeout, state='attached')
+            await self.page.wait_for_selector("div[data-test='keyword-search-input-container']", timeout=self.timeout, state='attached')
+            logger.info(f"{Fore.GREEN}Passed final check => selectors present{Fore.RESET}")
+
+        except Exception as e:
+            logger.critical(f"{Fore.RED}Error - {e}{Fore.RESET}")
+
+        await asyncio.sleep(random.uniform(2.8, 3.4))
+
+        logger.info(f"Post Verification url: {self.page.url}")
+        logger.info("Page has been loaded, starting automated scraping now ...")
 
         # 1st child extraction JS
         one_child_js = "el => el.childNodes[0].textContent.trim()"
-
+        
+        # Click the search box and make search
         search_box = self.page.locator("button[data-test='search-button']")
+        count = await search_box.count()
         if await search_box.count() > 0:
+            print(count)
             # click the search box
             await search_box.click()
+            await asyncio.sleep(random.uniform(1, 2))
+
+            logger.info("Clicked search box")
             await asyncio.sleep(random.uniform(1, 1.8))
             await search_box.press_sequentially(self.company, delay = 150)
+            logger.info(f"Typed {self.company}")
 
             # Look for the keyword search container => [focus on submit button]
             keyword_container = self.page.locator("div[data-test='keyword-search-input-container']")
@@ -1400,18 +1437,450 @@ class Salary:
                                             card[key] = value
                                             
                             result.append(card)
-            return result
         
-        result_cards = await parse_results(self.page)
-        return result_cards
+                    names = [k["company_name"] for k in result]
+                    similarity_dict = get_cosine_similarity(self.company, names)
+                    # Get the key with highest value => i.e. 1.0
+                    max_key = max(similarity_dict, key = similarity_dict.get)
+                    # Get the index of the key with highest value
+                    index = list(similarity_dict.keys()).index(max_key)
+                    selected_card = company_cards.nth(index)
+                    await selected_card.click()
+        
+        await asyncio.sleep(random.uniform(2, 3))
+        await parse_results(self.page)
+
+
+    async def initialize_environment(self):
+        """
+        Initialze the right environment needed to perform amooth & robust scraping
+        """
+        logger.info("Initializing salary environment")
+        '[Step-1] : Go to the salaries tab'
+        # Get the tab_module_container
+        tab_module_container = self.page.locator("div[class*='tabModuleContainer']")
+        logger.info("Found tab module container")
+
+        if await tab_module_container.count() > 0:
+            tab_row_locator = tab_module_container.locator("div[class*='tab-row_fitContent']")
+            if await tab_row_locator.count() > 0:
+                tab_columns = tab_row_locator.locator("div[class*='tab-row_TabWrapper']")
+                tab_count = await tab_columns.count()
+                logger.info(f"Total tabs => {tab_count}")
+                if tab_count > 0:
+                    # Traverse each tab and check the one which refers to Salaries
+                    for i in range(tab_count):
+                        selected_tab = tab_columns.nth(i)
+                        sal_data_test = selected_tab.locator("div[data-test='ei-nav-salaries-link']")
+                        if await sal_data_test.count() > 0:
+                            logger.info("Found salaries tab at index =", i)
+                            await selected_tab.click()
+        
+
+        '[Step-2] : Enter the job title and location in the split input field'
+        await asyncio.sleep(random.uniform(2.8, 3.4))
+        await self.page.wait_for_selector("div[class*='splitInputContainers']")
+        logger.info("split containers loaded")
+
+        # Get the salary list container
+        salary_list_container = self.page.locator("section[data-test='salary-list-container']")
+        if await salary_list_container.count() > 0:
+            logger.info("Found the salary list container")
+            # Get the split input container
+            split_input_container = salary_list_container.locator("div[class*='splitInputContainers']")
+            if await split_input_container.count() > 0:
+                logger.info("Found the split input containers")
+
+                # Get the job_title container
+                job_title_input = split_input_container.locator("input[data-test='salary-search-jobtitle-input-input']")
+                if await job_title_input.count() > 0:
+                    await job_title_input.hover()
+                    await asyncio.sleep(random.uniform(0.8, 1.5))
+                    await job_title_input.click()
+                    # Type in the job role
+                    await job_title_input.press_sequentially("software engineer", delay=150)
+                    # Get the auto complete suggestions
+                    auto_complete_container = split_input_container.locator("div[class*='suggestionsListContainer']").nth(0)
+                    if await auto_complete_container.count() > 0:
+                        suggestions_ul = auto_complete_container.locator("ul")
+                        if await suggestions_ul.count() == 1:
+                            # Extract all autocomplete li
+                            suggestions_li = suggestions_ul.locator("li[class*='suggestion-item']")
+                            suggestion_count = await suggestions_li.count()
+                            if suggestion_count > 0:
+                                suggestions = await suggestions_li.all_inner_texts()
+                                suggestions = [suggestion.strip().lower() for suggestion in suggestions if suggestion.strip()]
+                                similarities = get_cosine_similarity('software engineer', suggestions)
+                                logger.info(f"Job similarities - {similarities}")
+                                correct_index = get_max_similarity_index(similarities)
+
+                                # Click the suggestion corresponding to that index
+                                self.job_title = await suggestions_li.nth(correct_index).inner_text()
+                                await suggestions_li.nth(correct_index).click()
+
+                                await asyncio.sleep(2)
+                                logger.info(f"Cliked at {correct_index} suggestion !")
+                                await asyncio.sleep(random.uniform(3, 5))
+                                
+
+                # Get the location container
+                location_input = split_input_container.locator("input[data-test='salary-search-location-input-input']")
+                if await location_input.count() > 0:
+                    await location_input.hover()
+                    await asyncio.sleep(random.uniform(0.8, 1.5))
+                    await location_input.click()
+                    # Type in the location
+                    await location_input.press_sequentially("new york", delay = 150)
+                    # Get the auto complete suggestions
+                    auto_complete_container = split_input_container.locator("div[class*='suggestionsListContainer']").nth(1)
+                    if await auto_complete_container.count() > 0:
+                        logger.info("Found autocomplete container")
+                        suggestions_ul = auto_complete_container.locator("ul")
+                        if await suggestions_ul.count() == 1:
+                            # Extract all autocomplete li
+                            suggestions_li = suggestions_ul.locator("li[class*='suggestion-item']")
+                            suggestion_count = await suggestions_li.count()
+                            # print(suggestion_count)
+                            if suggestion_count > 0:
+                                suggestions = await suggestions_li.all_inner_texts()
+                                # print(suggestions)
+                                suggestions = [suggestion.strip().lower() for suggestion in suggestions if suggestion.strip()]
+                                similarities = get_cosine_similarity('new york', suggestions)
+                                logger.info(f"Location similarities - {similarities}")
+                                correct_index = get_max_similarity_index(similarities)
+
+                                # Click the suggestion corresponding to that index
+                                self.location = await suggestions_li.nth(correct_index).inner_text()
+                                await suggestions_li.nth(correct_index).click()
+
+                                logger.info(f"Cliked at {correct_index} suggestion !")
+
+                                await asyncio.sleep(3)
+                                # Click the most similary Sgoc search item
+                                sgoc_result_ul = salary_list_container.locator("ul[class*='SalariesBySgocList']")
+                                job_titles = []
+                                if await sgoc_result_ul.count() > 0:
+                                    sgoc_result_items = sgoc_result_ul.locator("li[class*='SalariesBySgocItem']")
+                                    sgoc_result_item_count = await sgoc_result_items.count()
+                                    if  sgoc_result_item_count > 0:
+                                        for i in range(sgoc_result_item_count):
+                                            sgoc_result_item = sgoc_result_items.nth(i)
+                                            sgoc_item_anchor = sgoc_result_item.locator("a[class*='CardLink']")
+                                            sgoc_job_title = sgoc_result_item.locator("div[class*='JobTitle']")
+                                            if await sgoc_job_title.count() > 0:
+                                                job_title = await sgoc_job_title.inner_text()
+                                                job_titles.append(job_title)
+
+                                        similarities = get_cosine_similarity('software engineer', job_titles)
+                                        index = get_max_similarity_index(similarities)
+                                        print(similarities)
+                                        print(index)
+                                        selected_card = sgoc_result_items.nth(index)
+                                        await selected_card.click()
+
+    
+    async def scrape(self):
+        """
+        Scrape Glassdoor company's salary page
+        """
+        salary = {}
+
+        # The overall scraping is broken down into various sub modules
+
+        async def scrape_module_1():
+            """
+            Scrapes company name and job title
+            """
+            nonlocal salary
+            # Get company_name, job_title
+            company_name_locator = self.page.locator("div[class*='nameAndRating']")
+            if await company_name_locator.count() > 0:
+                pcompany_name = company_name_locator.locator('p').nth(0)
+                if await pcompany_name.count() > 0:
+                    company_name = await pcompany_name.inner_text()
+                salary["company_name"] = company_name if company_name else ''
+                salary["job_title"] = self.job_title
+                salary["location"] = self.location
+        
+        async def scrape_module_2():
+            """
+            Scrape confidence, total_pay_range, last_updated, salary_count 
+            """
+            nonlocal salary
+            # Get the hero-sub-module section
+            hero_sub_module = self.page.locator("section[data-test='hero-module']")
+            if await hero_sub_module.count() > 0:
+                logger.info("Found the hero sub module")
+
+                # Get the total-pay-label
+                total_pay_label = hero_sub_module.locator("div[data-test='total-pay-label-hero']")
+                if await total_pay_label.count() > 0:
+                    pay_range_locator = total_pay_label.locator("div[class*='PayRange']")
+                    if await pay_range_locator.count() > 0:
+                        pay_range_list = await pay_range_locator.all_inner_texts()
+                        pay_range = ' '.join(pay_range_list)
+                        salary['total_pay'] = pay_range
+                
+                # Get the rich text description
+                hero_rich_text = hero_sub_module.locator("div[data-test='hero-rich-text-redesigned']")
+                if await hero_rich_text.count() > 0:
+                    logger.info("Found hero rich text")
+                    rich_inline_text = hero_rich_text.locator("span[class*='inlineText']")
+                    if await rich_inline_text.count() == 1:
+                        # Extract the fields - confidence level, lat_updated, salary_count
+                        fields = rich_inline_text.locator("span[class*='rich-text_text']")
+                        if await fields.count() > 0:
+                            # Get the confidence
+                            confidence_level_locator = fields.nth(0).locator("span[class*='confidence']")
+                            if await confidence_level_locator.count() > 0:
+                                confidence = await confidence_level_locator.inner_text()
+                                salary['condfidence'] = confidence if confidence else 'not confident'
+
+                            # Get the last updated date
+                            last_updated_locator = await fields.nth(1).inner_text()
+                            pattern = r"[A-Za-z]{3}\s\d{1,2},\s\d{4}"
+                            match = re.search(pattern, last_updated_locator)
+                            if match:
+                                date_str = match.group()
+                                salary['last_updated'] = date_str
+                            
+                            # Get the salary_count
+                            salary_count_locator = fields.nth(2)
+                            if await salary_count_locator.count() == 1:
+                                salary_count = await salary_count_locator.inner_text()
+                                pattern = r"(\d+\.?\d*)([KMB]?)"
+                                match = re.search(pattern, salary_count)
+                                if match:
+                                    number = float(match.group(1))
+                                    suffix = match.group(2).upper()
+                                    multiplier = {
+                                        "": 1,
+                                        "K": 1_000,
+                                        "M": 1_000_000,
+                                        "B": 1_000_000_000
+                                    }.get(suffix, 1)
+
+                                    salary_count = int(number * multiplier)
+
+                                salary['salary_count'] = salary_count
+        
+        async def scrape_module_3():
+            """
+            Scrape pay breakdown
+            """
+            nonlocal salary
+            # Get the "pay-breakdown"
+            pay_breakdown_module = self.page.locator("section[data-test='breakdown-module']")
+            salary['pay_breakdown'] = {}
+            if await pay_breakdown_module.count() > 0:
+                print("Found the pay breakdown module !")
+                additional_pay_breakdown = pay_breakdown_module.locator("div[data-test='additional-pay-breakdown']")
+                if await additional_pay_breakdown.count() > 0:
+                    # There will be two divs' - Graph & Blocks
+                    legend_div = additional_pay_breakdown.locator("div[class*='LegendRedesigned']")
+                    legend_count = await legend_div.count()
+                    if legend_count == 1:
+                        rows = legend_div.locator("div[class*='RowRedesigned']")
+                        row_count = await rows.count()
+                        if row_count > 0:
+                            for i in range(row_count):
+                                row = rows.nth(i)
+
+                                # Get pay_type and contribution_percentage
+                                pay_type_locator = row.locator("div[class*='PayType']")
+                                if await pay_type_locator.count() > 0:
+                                    pay_type = await pay_type_locator.inner_text()
+                                    salary['pay_breakdown'][pay_type] = {}
+                                
+                                perc_locator = row.locator("div[class*='PercentOfPay']")
+                                if await perc_locator.count() > 0:
+                                    percentage = await perc_locator.inner_text()
+                                    salary['pay_breakdown'][pay_type]['percentage'] = percentage
+
+                                # Extract range and median
+                                median_section = row.locator("div[class*='Median']")
+                                if await median_section.count() == 1:
+                                    range_locator = median_section.locator("div[class*='Range']")
+                                    if await range_locator.count() > 0:
+                                        salary_range = await range_locator.inner_text()
+                                        salary['pay_breakdown'][pay_type]['range'] = salary_range
+                                    
+                                    # Get the median
+                                    median_locator = median_section.locator("span[class*='MedianText']")
+                                    if await median_locator.count() > 0:
+                                        median_pay = await median_locator.inner_text()
+                                        salary['pay_breakdown'][pay_type]['median'] = median_pay
 
 
 
+        async def scrape_module_4():
+            """
+            Scrape salary data by demography
+            """
+            nonlocal salary
 
+            # Sub-nested function to 
+            async def select_demographic_criteria(demographics_section: Locator, option: Optional[int] = None)->Tuple[int, Optional[str]]:
+                """
+                Opens the demographic criteria popover, selects the demographic criteria (if ```option``` specified) and returns the number of popover items and the criteria selected in the form of a ```tuple```
+                """
+                item_count = 0
+                # Select the options
+                criteria_selector = demographics_section.locator("div[class*='filter-chip_FilterChip']")
+                if await criteria_selector.count() > 0:
+                    print("Found the criteria selector")
+                    # Click the criteria selector
+                    await criteria_selector.hover()
+                    await asyncio.sleep(random.uniform(0.8, 1.5))
+                    await criteria_selector.click()
 
+                    # Checkout the popover_section
+                    popover_section = self.page.locator("section[class*='DataDropdown']")
+                    if await popover_section.count() == 1:
+                        print("Found the popover section")
+                        data_select_values = popover_section.locator("ul[data-test='data-select-values']")
+                        if await data_select_values.count() == 1:
+                            data_select_item = data_select_values.locator("li")
+                            item_count = await data_select_item.count()
+                            print(item_count)
 
+                            if option is not None:
+                                to_be_clicked =  data_select_item.nth(option)
+                                if await to_be_clicked.count() > 0:
+                                    await to_be_clicked.hover()
+                                    await asyncio.sleep(1)
+                                    await to_be_clicked.click()
+                                    await asyncio.sleep(random.uniform(2, 3))
+                                    # Now get the criteria_value
+                                    criteria_value = await criteria_selector.inner_text()
+                                    print(criteria_value)
+                                    return item_count, criteria_value
+                            else:
+                                await criteria_selector.click()
+                return item_count, None
             
 
+            # ----------- Get the salaries by demography -----------
+            demographics_section = self.page.locator("div[data-test='salaries-by-demographic']")
+            if await demographics_section.count() > 0:
+                salary['demographics'] = {}
+                
+                item_count, _ = await select_demographic_criteria(demographics_section)
+                for i in range(item_count):
+                    # Get by criteria
+                    _, criteria = await select_demographic_criteria(demographics_section, i)
+                    salary['demographics'][criteria] = []
+
+                    # Get each table entry
+                    entries = demographics_section.locator("div[class*='demographics_Tbody']")
+                    entry_count = await entries.count()
+                    if entry_count > 0:
+                        for k in range(entry_count):
+                            entry = entries.nth(k)
+                            data = {}
+                            # Get the race/ethnicity
+                            criteria_value = entry.locator("div").nth(0)
+                            criteria_value = await criteria_value.inner_text()
+                            data[criteria] = criteria_value
+
+                            # Get the salaries submitted
+                            submission_div = entry.locator("div").nth(1)
+                            if await submission_div.count() > 0:
+                                submissions = await submission_div.inner_text()
+                                if '\u2014' in submissions:
+                                    submissions = 0
+                                else:
+                                    match = re.search(r'\d+', submissions)
+                                    if match:
+                                        submissions = int(match.group())
+                                data['salaries_submitted'] = submissions if submissions else 0
+
+                            # Get the average base pay
+                            avg_base_pay_div = entry.locator("div").nth(2)
+                            if await avg_base_pay_div.count() > 0:
+                                avg_base_pay = await avg_base_pay_div.inner_text()
+                                data['average_base_pay'] = avg_base_pay.replace('\n', '')
+                                
+                            # Add teh data to salary result
+                            salary['demographics'][criteria].append(data)
+                
+                    await asyncio.sleep(random.uniform(2.4, 3.8))
+    
+        async def scrape_module_5():
+            """
+            Scrape all salary related faqs
+            """
+            nonlocal salary
+            # Get the Salaries FAQ
+            faq_section = self.page.locator("section[data-test='faq-details-module']")
+            salary['faq'] = []
+            if await faq_section.count() > 0:
+                logger.info("Found FAQ section")
+                accordation_wrapper = faq_section.locator("div[class*='AccordionWrapper']")
+                if await accordation_wrapper.count() > 0:
+                    accordation_sections = accordation_wrapper.locator("div[class*='AccordionSection']")
+                    accordation_count = await accordation_sections.count()
+                    for i in range(accordation_count):
+                        accordation_item = accordation_sections.nth(i)
+                        record = {}
+                        header = accordation_item.locator("div[data-test='accordion-header']")
+                        if await header.count() > 0:
+                            header = await header.inner_text()
+                            record['header'] = header
+
+                        body_locator = accordation_item.locator("div[data-test='accordion-body']")
+                        if await body_locator.count() > 0:
+                            body = body_locator.locator("div[class*='AccordionBody']")
+                            ol = body.locator("ol")
+                            span = body.locator("span")
+
+                            # Check for ol presence 
+                            if await ol.count() > 0:
+                                li = ol.locator("li")
+                                li_count = await li.count()
+                                print(li_count)
+                                if li_count > 0:
+                                    body = await li.all_inner_texts()
+                                    record['content'] = body
+                                else:
+                                    record['content'] = []
+
+                            # Check for span presence
+                            elif await span.count() > 0:
+                                body = await body.inner_text()
+                                record['content'] = body
+
+                        salary['faq'].append(record)
+
+        # Deploy all the modules
+        await scrape_module_1()
+        await scrape_module_2()
+        await scrape_module_3()
+        await scrape_module_4()
+        await scrape_module_5()
+
+        return salary
 
 
-            
+
+    async def scrape_salaries(self):
+        """
+        Orchestrator to initiate automated salary scraping
+        """
+        # Initialize the context
+        await self.initialize_context()
+
+        # Perform company search => Open correct GD company page
+        # await self.company_search()
+        await self.page.goto("https://www.glassdoor.com/Overview/Working-at-Microsoft-EI_IE1651.11,20.htm")
+
+        # Initalize the salary environment
+        await self.initialize_environment()
+
+        # Scrape the salry page
+        result = await self.scrape()
+        return result
+
+
+
+                                    
