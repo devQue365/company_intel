@@ -545,14 +545,14 @@ class Overview:
                     stats = extras.locator("a[class*='review-overview_ratingContainer']")
                     stat_count = await stats.count()
                     if stat_count > 0:
-                        rating_keys = stats.locator("p[class*='review-overview_ratingLabel']")
+                        rating_keys = stats.locator("p").nth(1)
                         if await rating_keys.count() > 0:
-                            rating_keys = await rating_keys.all_inner_texts()
-                            rating_fields = stats.locator("p[class*='review-overview_rating']")
+                            rating_keys = await rating_keys.inner_text()
+                            rating_fields = stats.locator("p").nth(0)
                             if await rating_fields.count() > 0:
-                                rating_fields = await rating_fields.all_inner_texts()
+                                rating_fields = await rating_fields.inner_texts()
                                 # Refine rating_fields
-                                rating_fields = [field.lower().strip().replace(' ', '_').replace('&', 'and').replace(',', '').replace('/', '_') for field in rating_fields if field.strip()]
+                                rating_keys = [key.lower().strip().replace(' ', '_').replace('&', 'and').replace(',', '').replace('/', '_') for key in rating_keys if key.strip()]
                                 ratings = dict(zip(rating_keys, rating_fields))
                                 overview["company"]["additional_ratings"] = ratings
         
@@ -1548,6 +1548,12 @@ class Twitter:
         await self.db_manager.update(post_01)
         output = summarize(output_json)
         return output
+
+    async def get_tweets(self):
+        """
+        Main orchestrator to run twitter scraping and fallback API logic
+        """
+        # Note: Twitter scraping part => to be included in future
 
 @dataclass
 class Salary:
@@ -2834,8 +2840,3 @@ class Review:
         # Close the context
         await self.page.close()
         return result
-
-                
-
-
-
