@@ -32,240 +32,51 @@ colorama.init()
 logging.basicConfig(level = logging.INFO, format = "[%(name)s] - %(asctime)s - %(module)s - %(funcName)s - %(lineno)d - %(message)s", datefmt = "%d/%m/%Y %I:%M:%S %p", handlers=[logging.StreamHandler(), logging.FileHandler(filename = settings.log_file, mode='w', encoding='utf-8')])
 logger = logging.getLogger("MODELS")
 
+        
+@dataclass
+class Overview:
+    """
+    Orchestrator to manage Overview scraping, fallback APIs and related operations
+    """
+    company: str
+    db_manager: DatabaseManager
 
-class BrowserManager:
-    """
-    BrowserManager class, performs all browser-related operations
-    """
-    def __init__(self, proxy_manager: ProxyManager, header_manager: HeaderManager):
-        self.proxy_manager = proxy_manager
-        self.header_manager = header_manager
+    def __post_init__(self):
+        """
+        Instantiate Overview with the provided parameters
+        """
+        # Authentication states would be rotated
+        self.authentication_states = [
+            {
+            'sites': ['glassdoor'],
+            'proxy': "http://14ad2a1da701b:68666fb905@185.124.56.138:12323",
+            'header': {
+                    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+                    'sec-ch-ua-mobile': '?0',
+                    'sec-ch-ua-platform': '"Linux"',
+                    'upgrade-insecure-requests': '1',
+                    'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+                    'sec-fetch-site': 'same-site',
+                    'sec-fetch-mode': 'navigate',
+                    'sec-fetch-user': '?1',
+                    'sec-fetch-dest': 'document',
+                    'accept-encoding': 'gzip, deflate, br, zstd',
+                    'accept-language': 'en-US'
+                },
+            'auth_state': 'company_information_scraper/app/.auth/gd_state_1.json'
+            }
+        ]
+    
+        self.used_calls = 0
+        self.base_url = "https://www.glassdoor.com"
+        self.timeout = 150000
 
         self.browser: Browser = None
         self.context: BrowserContext = None
         self.page: Page = None
-        self.behavior_simulation = HumanBehaviorSimulator()
 
-        # Rate limiting
-        self.request_count = 0
-        self.session_start_time = datetime.now()
-        self.max_requests_per_session = 3
-        self.max_session_duration = timedelta(minutes=5)
-
-    
-    async def initialize_browser(self, proxy: Proxy = None):
-        """Initializes browser with proxy and user agents"""
-
-        playwright = await async_playwright().start()
-
-        browser_args = [
-            '--no-sandbox',
-            '--disable-blink-features=AutomationControlled',
-            '--disable-extensions',
-            "--disable-infobars",
-        ]
-
-        launch_options = {
-            "headless": False,
-            "args": browser_args
-        }
-
-        if proxy:
-            launch_options["proxy"] = proxy.playwright_format
-        
-        self.browser = await playwright.chromium.launch(**launch_options, slow_mo=50)
-
-        ## Use only non-mobile-header strings
-        @self.header_manager.filter
-        def filter_by_non_mobile(headers: List[Dict])->List[Dict]:
-            """Returns non mobile headers"""
-            header_list = []
-            for header in headers:
-                if header.get("sec-ch-ua-mobile", None) == "?0":
-                    header_list.append(header)
-            return header_list
-
-        non_mobile_headers = filter_by_non_mobile(self.header_manager.headers)
-        header = self.header_manager.get_random_header(custom_headers=non_mobile_headers)
-
-        header['Connection'] = 'keep-alive'
-
-
-        self.context = await self.browser.new_context(
-            extra_http_headers=header,
-            user_agent=header["user-agent"],
-            viewport={"width": 1920, "height": 1080},
-            locale = "en-US",
-            timezone_id="America/New_York",
-        )
-        ## Add stealth modifications
-        await self.context.add_init_script("""        
-            //Webdriver Test
-            Object.defineProperty(navigator, 'webdriver', {
-                get: () => false,
-            });
-            //connection.rtt Test
-            Object.defineProperty(navigator.connection, 'rtt', {
-                get: () => 50,
-            });
-            //Plugins Length Test
-            Object.defineProperty(navigator, 'plugins', {
-                get: () => {
-                    var ChromiumPDFPlugin = {};
-                    ChromiumPDFPlugin.__proto__ = PluginArray.prototype;
-                    return [ChromiumPDFPlugin];
-                },
-            });
-        """)
-        
-        self.page = await self.context.new_page()
-
-
-    async def __make_google_search(self, query: str)->int | None:
-            
-            """
-            Search google for linkedin profiles.\n
-            ```python
-            # returns success codes
-            # +1 - successful search !
-            # -1 - captcha detected !
-            # None - error encountered !
-            ```
-            """
-
-            try:
-                # Navigate to search page
-                await self.page.goto('https://www.google.com/', wait_until="networkidle")
-                await asyncio.sleep(self.behavior_simulation.random_delay(0.9, 1.5))
-                
-                # Copy the query to clipboard
-                import pyperclip
-                await self.context.grant_permissions(["clipboard-read", "clipboard-write"])
-                await asyncio.sleep(1)
-                pyperclip.copy(query)
-
-                # Random hover over the gogle text box and then click
-                import random
-                await self.page.locator(".gLFyf").hover() 
-                await self.page.locator(".gLFyf").click()
-                await asyncio.sleep(random.uniform(1.3, 2.8))
-                await self.page.locator(".gLFyf").press("Control+V")
-                await asyncio.sleep(random.uniform(0.8, 1.5))
-                async with self.page.expect_navigation():
-                    await self.page.keyboard.press("Enter")
-                
-                
-                await self.page.wait_for_load_state(state = "networkidle")
-                # await self.page.pause()
-
-                # Check for captchas
-                # await self.page.pause()
-                if await self.page.locator("div form#captcha-form").count() > 0:
-                    logger.error(f"{Fore.RED}Captcha encountered, retrying ...")
-                    return -1 # Captcha encountered
-
-                # Simulate human behaviour
-                await self.behavior_simulation.random_mouse_movement(self.page)
-                await asyncio.sleep(random.uniform(0.8,1.8))
-                await self.behavior_simulation.human_like_scroll(self.page)
-                await asyncio.sleep(random.uniform(1, 1.5))
-
-                return 1
-
-            except Exception as e:
-                logger.error(f"{Fore.RED}Error while making google search => Error ({e})")
-                return None
-    
-    def should_rotate_session(self):
-        """Checks whether there is a need to rotate session"""
-        return (self.request_count >= self.max_requests_per_session) or (datetime.now() - self.session_start_time > self.max_session_duration)
-
-    async def rotate_session(self):
-        """Rotate browser session with new proxy and user agent"""
-        if self.browser:
-            await self.browser.close()
-        
-        # Get a new proxy
-        proxy = await self.proxy_manager.get_next_proxy()
-
-        # Initialize new browser session
-        await self.initialize_browser(proxy = proxy)
-
-        # Reset counters
-        self.request_count = 0
-        self.session_start_time = datetime.now()
-
-        logger.warning(f"{Fore.YELLOW}Rotated session with proxy: {proxy._url}")
-
-        # Wait a bit before continuing
-        await asyncio.sleep(self.behavior_simulation.random_delay(10, 30))
-        
-    
-    async def process_query(self, query: str) -> bool:
-        """Processes a single search query"""
-        try:
-            # Check if there is a need to rotate proxy / session
-            if self.should_rotate_session():
-                await self.rotate_session()
-            
-            # Search for profiles
-            success_code = await self.__make_google_search(query)
-
-            if not success_code:
-                import sys
-                sys.exit(1)
-
-            elif success_code == -1:
-                self.request_count = self.max_requests_per_session + 1
-                return False
-            
-            self.request_count += 1
-            logger.info(f"{Fore.LIGHTBLUE_EX}Processed query '{query}' successfully")
-
-            return True
-    
-        except Exception as e:
-            logger.error(f"{Fore.RED}Error processing '{query}' => Error ({e})")
-            return False
-        
-    async def make_search(self, query: str, timeout: float = 600)->Optional[Page]:
-        """Runs Google Search"""
-        start_time = datetime.now()
-        should_proceed = True
-        while should_proceed:
-            try:
-                # Check for timeout
-                if datetime.now() - start_time > timedelta(seconds = timeout):
-                    should_proceed = False
-                # Process query
-                result = await self.process_query(query)
-
-                if result:
-                    return self.page
-                    
-                # Wait before checking for more queries
-                await asyncio.sleep(self.behavior_simulation.random_delay(10, 20))
-                
-            except Exception as e:
-                logger.error(f"{Fore.RED}Error in bulk search: {e}")
-                await asyncio.sleep(60)
-                raise e
-        else:
-            return  None
-        
-        
-class Overview:
-    def __init__(self, company: str, database_manager: DatabaseManager, browser_manager: Optional[BrowserManager] = None):
-        """
-        Instantiate Overview with the provided parameters
-        """
-        self.company = company.lower().strip()
-        self.database_manager = database_manager
-        
-        # Scraping configuration
-        self.browser_manager = browser_manager
-        self.query = f'site:glassdoor.com "{company} overview"'
-        # self.browser_manager.initialize_browser()
+        self.bahivior_sim = HumanBehaviorSimulator()
 
         # Fallback API Configuration
         self.api_key = settings.rapid_api_key
@@ -281,43 +92,12 @@ class Overview:
         }
 
         self.request_endpoint = "https://gateway.apyflux.com/v1/company-search?"
-        self.used_calls = None
 
-    async def post_init(self):
+    async def initialize_database_session(self):
         """
-        Initializes the asyncronous counter parts
+        Initialize the database manager session
         """
-        await self.database_manager.initialize()
-
-    async def search_overview(self):
-        """
-        Search GlassDoor for the company's overview
-        """
-        try:
-            page = await self.browser_manager.make_search(query=self.query)
-
-            ## Extract search results
-            search_container = page.locator("div#search div.MjjYud") # Returns an iterable
-
-            if await search_container.count() > 0:
-                logger.info("Found search container ...")
-                result_count = await search_container.count()
-                for i in range(result_count):
-                    try:
-                        card = search_container.nth(i)
-                        anchor = search_container.locator("a")
-                        if await anchor.count() > 0:
-                            url = await anchor.get_attribute("href")
-                            if url and 'glassdoor.com/' in url:
-                                logger.info(f"{Fore.GREEN}Found the URL")
-                                # Click the anchor
-                                await anchor.click()
-                    except Exception as e:
-                        logger.warning(f"{Fore.RED}Error with locator => Error ({e})")
-                        continue
-        except Exception as e:
-            logger.error(f"Failed to extract overview from GlassDoor => Error({e})")
-            return None
+        await self.db_manager.initialize()
 
     
     async def get_by_api(self):
@@ -408,7 +188,7 @@ class Overview:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url = endpoint_url, headers = self.headers, timeout = timeout) as response:
                     data = await response.json()
-                    print(data)
+                    logger.info(data)
                     overview = summarize(data)
             pass
         except Exception as e:
@@ -427,7 +207,467 @@ class Overview:
         await self.database_manager.update(post_01)
 
         return overview
+    
+    async def initialize_context(self):
+        """
+        Initialize playwright context with all the necessary configurations
+        """
+        playwright = await async_playwright().start()
+        browser_args = [
+            '--no-sandbox',
+            '--disable-blink-features=AutomationControlled',
+            '--disable-extensions',
+            "--disable-infobars",
+        ]
 
+        launch_options = {
+            "headless": False,
+            "args": browser_args,
+        }
+
+        # Get a Two-Step-Randomized Authentication State
+        auth_state = random.sample(self.authentication_states, k = len(self.authentication_states))[0]
+        logger.info(auth_state)
+
+        launch_options["proxy"] = {
+            # Two-Step-Randomization
+            "server": auth_state['proxy'],
+            "username": settings.proxy_username,
+            "password": settings.proxy_password,
+        }
+
+        # Two-Step-Randomization
+        header = auth_state['header']
+
+
+        self.browser = await playwright.chromium.launch(**launch_options, slow_mo=50)
+
+        header['Connection'] = 'keep-alive'
+
+
+        self.context = await self.browser.new_context(
+            extra_http_headers=header,
+            user_agent=header["user-agent"],
+            viewport={"width": 1920, "height": 1080},
+            locale = "en-US",
+            timezone_id="Asia/Kolkata",
+            storage_state= auth_state["auth_state"]
+        )
+        self.page = await self.context.new_page()
+
+        # Add stealth modifications
+        await self.context.add_init_script("""        
+            //Webdriver Test
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => false,
+            });
+            //connection.rtt Test
+            Object.defineProperty(navigator.connection, 'rtt', {
+                get: () => 50,
+            });
+            //Plugins Length Test
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => {
+                    var ChromiumPDFPlugin = {};
+                    ChromiumPDFPlugin.__proto__ = PluginArray.prototype;
+                    return [ChromiumPDFPlugin];
+                },
+            });
+            });
+        """)
+    
+    async def company_search(self):
+        """
+        Perform company search on glassdoor and get the correct company's glassdoor page
+        """
+        # Navigate to glassdoor and initiate automated scraping
+        await self.page.goto("https://www.glassdoor.com", timeout = self.timeout, wait_until = 'load')
+        
+        logger.info(f"Pre verification url : {self.page.url}")
+
+        
+        try:
+            # First check for the elements
+            await self.page.wait_for_selector("button[data-test='search-button']", timeout=self.timeout, state='attached')
+            await self.page.wait_for_selector("div[data-test='keyword-search-input-container']", timeout=self.timeout, state='attached')
+            logger.info(f"{Fore.GREEN}Passed first check => selectors present")
+
+            await asyncio.sleep(random.uniform(1.8, 2.4))
+
+            # Reload Glassdoor - Prevent lazy loading      
+            await self.page.reload(timeout=self.timeout, wait_until='networkidle')
+            logger.info(f"{Fore.GREEN}Reloaded site to avoid un interactable elements")
+
+            # Again wait until not verified
+            await self.page.wait_for_selector("button[data-test='search-button']", timeout=self.timeout, state='attached')
+            await self.page.wait_for_selector("div[data-test='keyword-search-input-container']", timeout=self.timeout, state='attached')
+            logger.info(f"{Fore.GREEN}Passed final check => selectors present{Fore.RESET}")
+
+        except Exception as e:
+            logger.critical(f"{Fore.RED}Error - {e}{Fore.RESET}")
+
+        await asyncio.sleep(random.uniform(2.8, 3.4))
+
+        logger.info(f"Post Verification url: {self.page.url}")
+        logger.info("Page has been loaded, starting automated scraping now ...")
+
+        # 1st child extraction JS
+        one_child_js = "el => el.childNodes[0].textContent.trim()"
+        
+        # Click the search box and make search
+        search_box = self.page.locator("button[data-test='search-button']")
+        count = await search_box.count()
+        if await search_box.count() > 0:
+            logger.info(count)
+            # click the search box
+            await search_box.click()
+            await asyncio.sleep(random.uniform(1, 2))
+
+            logger.info("Clicked search box")
+            await asyncio.sleep(random.uniform(1, 1.8))
+            await search_box.press_sequentially(self.company, delay = 150)
+            logger.info(f"Typed {self.company}")
+
+            # Look for the keyword search container => [focus on submit button]
+            keyword_container = self.page.locator("div[data-test='keyword-search-input-container']")
+            if await keyword_container.count() > 0:
+                # Press Enter button
+                await self.page.keyboard.press("Enter")
+
+        # Check out the search results
+        async def parse_results(page: Page)->List[Dict[str, Any]]:
+            await self.page.wait_for_selector("div[class*='Results_container']")
+            result_wrap = page.locator("div[class*='Results_container']")
+            result = []
+            if await result_wrap.count() > 0:
+                company_module = result_wrap.locator("div[data-test='companies-module']")
+                if await company_module.count() > 0:
+                    # Get all the company's cards
+                    company_cards = company_module.locator("div[data-test='company-card']")
+                    card_count = await company_cards.count()
+                    for i in range(card_count):
+                        card = {}
+                        company_card = company_cards.nth(i)
+                        employer_container = company_card.locator("a div[class*='employerContainer']")
+                        if await employer_container.count() > 0:
+                            # Extract three criterias to judge validity
+                            employer_name = employer_container.locator("div[class*='employerNameContainer']")
+                            spans = employer_name.locator("span")
+                            span_count = await spans.count()
+                            # First Criteria - name, rating
+                            if span_count > 0:
+                                company_name = await spans.nth(0).inner_text()
+                                card['company_name'] = company_name if company_name else ''
+                                rating = await spans.nth(1).evaluate(one_child_js)
+                                card['rating'] = float(rating) if rating else 0.0
+                            # Second criteria - jobs, reviews, salaries
+                            company_card_info = company_card.locator("div[class*='companyInfoContainer']")
+                            if await company_card_info.count() > 0:
+                                details_div = company_card_info.locator("div")
+                                div_count = await details_div.count()
+                                if div_count > 0: # In general => 3 [For simplicity => used a loop, this is a constant one O(1)]
+                                    for j in range(div_count): 
+                                        div = details_div.nth(j)
+                                        # Extra check - ALways two spans
+                                        spans = div.locator("span")
+                                        if await spans.count() == 2:
+                                            # Proceed ... 1st span => value, 2nd span => key
+                                            value = await spans.nth(0).inner_text()
+                                            if 'K' in value:
+                                                value = float(value.strip().replace('K','')) * 1000
+                                            else:
+                                                value = float(value) if value else 0.0
+                                            key = await spans.nth(1).inner_text()
+                                            card[key] = value
+                                            
+                            result.append(card)
+        
+                    names = [k["company_name"] for k in result]
+                    similarity_dict = get_cosine_similarity(self.company, names)
+                    # Get the key with highest value => i.e. 1.0
+                    max_key = max(similarity_dict, key = similarity_dict.get)
+                    # Get the index of the key with highest value
+                    index = list(similarity_dict.keys()).index(max_key)
+                    selected_card = company_cards.nth(index)
+                    await selected_card.click()
+        
+        await asyncio.sleep(random.uniform(2, 3))
+        await parse_results(self.page)
+    
+    async def scrape(self):
+        """
+        Scrape company overview page
+        """
+        overview = {}
+
+        # Overview scraping part is broken down into several modules
+        async def scrape_module_1():
+            """
+            Scrape Logo, Name, company_link, company_size, headquarter location
+            """
+            nonlocal overview
+            overview["company"] = {}
+
+            # Verify whether we are doing scraping correctly by waiting for the emplyer header
+            await self.page.wait_for_selector("div[class*='employerRatingContainer']", state='attached')
+
+            header = self.page.locator("div[class*='employerRatingContainer']")
+            if await header.count() > 0:
+                img_element = header.locator("img")
+                if await img_element.count() > 0:
+                    img = await img_element.get_attribute("src")
+                    overview["company"]["logo"] = img
+
+            company_name = await self.page.locator("h1").inner_text()
+            company_link =  self.page.url
+            overview["company"]["name"] = company_name
+            overview["company"]["company_link"] = company_link
+            overview_div = self.page.locator('div[data-test="employerOverviewModule"]')
+
+            if await overview_div.count() > 0:
+                logger.info("Found the overview div container !")
+                # Partially match a class
+                company_details = overview_div.locator("ul[data-test='companyDetails']")
+                if await company_details.count() > 0:
+                    logger.info("Found the company details list !")
+                    company_li = company_details.locator("li[class*='employerEntityContainer']")
+                    items = await company_li.all_inner_texts()
+                    # Refine the items
+                    refined_items = []
+                    for item in items:
+                        if '-' in item and '/' not in item:
+                            import re
+                            match = re.search(r'[\[\(]([^\]\)]+)[\]\)]', item)
+                            logger.info(match)
+                            if match:
+                                match = match.group(1)
+                            refined_items.append(match)
+                        else:
+                            refined_items.append(item)
+
+                    logger.info(items)
+                    overview["company"]["website"], overview["company"]["headquarters_location"], overview["company"]["company_size"], overview["company"]['total_offices'], overview["company"]["stock"], overview["company"]["founded_at"], overview["company"]["revenue"], overview["company"]["industry"] = tuple(refined_items)
+
+                    description_span = overview_div.locator("div span[data-test='employerDescription']")
+                    description = None
+                    if await description_span.count() > 0:
+                        # Check for Read More button
+                        import re
+                        button = description_span.get_by_role("button", name=re.compile("read more", re.IGNORECASE))
+                        if await button.count() > 0:
+                            logger.info("Found read more button !")
+                            await button.click()
+                        # Extract Description
+                        description = await description_span.inner_text()
+                    overview["company"]["description"] = description if description else None
+                
+                # Get best places to work awards
+                overview["best_places_to_work_awards"] = []
+                bptw = overview_div.locator("div[class*='BPTWList']")
+                if await bptw.count() > 0:
+                    anchors = bptw.locator("a")
+                    count = await anchors.count()
+                    if count > 0:
+                        for i in range(count):
+                            anchor = anchors.nth(i)
+                            year = await anchor.inner_text()
+                            rank = bptw.locator("span").nth(i)
+                            if await rank.count() > 0:
+                                rank = await rank.inner_text()
+                                if rank:
+                                    rank = int(re.search(r'\d+', rank).group())
+                                    award_details = {
+                                        "time_period": year,
+                                        "rank": rank
+                                    }
+                                    overview["best_places_to_work_awards"].append(award_details)
+                                else:
+                                    continue
+                            else:
+                                continue
+
+        async def scrape_module_2():
+            """
+            Scrape review count, recomendation, CEO Approval and other ratings
+            """
+            nonlocal overview
+            
+            # Verify whether we are scraping correctly by waiting for the reviews module
+            await self.page.wait_for_selector('div[data-test="employerReviewsModule"]')
+
+            # Extract review count, recomendation, CEO Approval
+            review_div = self.page.locator('div[data-test="employerReviewsModule"]')
+            if await review_div.count() > 0:
+                rating = review_div.locator('div[data-test="rating-headline"] p')
+                if await rating.count() > 0:
+                    overview["company"]["rating"] = await rating.inner_text()
+                else:
+                    overview["company"]["rating"] = None
+
+                approval = review_div.locator("p[data-test='recommendToFriend']")
+                
+                if await approval.count() > 0:
+                    recommendation = await approval.inner_text()
+                    overview["company"]["recommend_to_friend_rating"] = float(re.search(r'\d+', recommendation).group()) / 100
+                else:
+                    overview["company"]["recommend_to_friend_rating"] = None
+
+                review_count = review_div.locator('p[data-test="review-count"]')
+
+                if await review_count.count() > 0:
+                    review_count = await review_count.inner_text()
+                    match = int(re.search(r'\d+', review_count).group())
+                    overview["company"]["review_count"] = match
+                else:
+                    overview["company"]["review_count"] = None
+
+                ceo_overview = review_div.locator("div[data-test='ceo-overview']")
+                
+                # Extract ceo_image, ceo_name, ceo_approval
+                if await ceo_overview.count() > 0:
+                    ceo_image = ceo_overview.locator("div[data-type='image']")
+                    if await ceo_image.count() > 0:
+                        image_url = await ceo_image.get_attribute("image")
+                        overview["company"]["ceo_image"] = image_url
+                    ceo_details = ceo_overview.locator("div[class*='ceoDetails']")
+                    if await ceo_details.count() > 0:
+                        ceo_name = await ceo_details.locator("p").nth(0).inner_text()
+                        ceo_approval = await ceo_details.locator("p").nth(1).inner_text()
+                        if ceo_approval:
+                            match = float(re.search(r'\d+', ceo_approval).group()) / 100
+                            
+                        overview["company"]["ceo"] = ceo_name if ceo_name else ''
+                        overview["company"]["ceo_approval"] = match if match else ''
+                
+                # Get extra ratings and details
+                extras = review_div.locator("div[data-test='industry-average-and-distribution']")
+                if await extras.count() > 0:
+                    stats = extras.locator("a[class*='review-overview_ratingContainer']")
+                    stat_count = await stats.count()
+                    if stat_count > 0:
+                        rating_keys = stats.locator("p[class*='review-overview_ratingLabel']")
+                        if await rating_keys.count() > 0:
+                            rating_keys = await rating_keys.all_inner_texts()
+                            rating_fields = stats.locator("p[class*='review-overview_rating']")
+                            if await rating_fields.count() > 0:
+                                rating_fields = await rating_fields.all_inner_texts()
+                                # Refine rating_fields
+                                rating_fields = [field.lower().strip().replace(' ', '_').replace('&', 'and').replace(',', '').replace('/', '_') for field in rating_fields if field.strip()]
+                                ratings = dict(zip(rating_keys, rating_fields))
+                                overview["company"]["additional_ratings"] = ratings
+        
+        async def scrape_module_3():
+            """
+            Scrape awards and accolades
+            """
+            nonlocal overview
+            # Extract awards and accolades (if exist)
+            awards_div = self.page.locator("div[data-test='employerAwardsModule']")
+            if await awards_div.count() > 0:
+                awards_ul = awards_div.locator("ul")
+                if await awards_ul.count() > 0:
+                    awards_li = awards_ul.locator("li")
+                    if await awards_li.count() > 0:
+                        awards = await awards_li.all_inner_texts()
+                        awards = [award.lower().strip().replace("\xa0", ' ') for award in awards if award.strip()]
+                        overview["awards_and_accolades"] = awards
+
+        async def scrape_module_4():
+            """
+            Scrape Pledges and Certifications (if exist)
+            """
+            nonlocal overview
+
+            # Extract pledges and certifications
+            pledge_div = self.page.locator("div[data-test='pledgesAndCertificationsModule']")
+            if await pledge_div.count() > 0:
+                pledge_ul = pledge_div.locator("ul[data-test='pledgesAndCertificationsList']")
+                if await pledge_ul.count() > 0:
+                    pledge_list = await pledge_ul.locator("li").all_inner_texts()
+                    pledge_list = [pledge.lower().strip().replace("\n", '') for pledge in pledge_list if pledge.strip()]
+                    overview["pledge_and_certifications"] = pledge_list
+        
+        async def scrape_module_5():
+            """
+            Scrape all operating locations
+            """
+            async def extract_location():
+                """
+                Extract locations from location page
+                """
+                nonlocal overview
+
+                # Verify whether we are scraping in the right direction or not                                
+                await self.page.wait_for_selector("div[data-brandviews*='company-locations']")
+
+                overview["locations"] = {}
+                location_section = self.page.locator("div[data-brandviews*='company-locations']")
+                if await location_section.count() > 0:
+                    locations_headers = location_section.locator("div[class*='locationSectionHeaderWrapper']")
+                    locations_count = await locations_headers.count()
+                    if locations_count > 0:
+                        for i in range(locations_count):
+                            location_header= locations_headers.nth(i)
+                            region_h2 = location_header.locator("h2")
+                            if await region_h2.count() > 0:
+                                region = await region_h2.inner_text()
+                                overview["locations"][region] = []
+                                
+                                # Get corresponding address details
+                                location_wrapper = location_section.locator("div[class*='locationWrapper']").nth(i)
+                                if await location_wrapper.count() > 0:
+                                    anchor_cards = location_wrapper.locator("a[class*='locationCardLink']")
+                                    number_of_cards = await anchor_cards.count()
+                                    if number_of_cards > 0:
+                                        for j in range(number_of_cards):
+                                            anchor_card = anchor_cards.nth(j)
+                                            card_details = await anchor_card.inner_text()
+                                            card_details = card_details.split("\n")
+                                            address = {
+                                                'city': card_details[0],
+                                                'address': card_details[1]
+                                            }
+                                            overview["locations"][region].append(address) 
+
+            aside = self.page.locator("aside[data-test='right-rail']")
+            if await aside.count() > 0:
+                location_container = aside.locator("div[data-test='RightRailLocationsContainer']")
+                see_more_div = location_container.locator("div[data-test='rightRailLocationsSeeAll']")
+                if await see_more_div.count() > 0:
+                    anchor = see_more_div.locator("a")
+                    if await anchor.count() > 0:
+                        # Click the anchor
+                        await anchor.click()
+    
+            await extract_location()
+        
+
+        # Deploy all the scraping sub modules
+        await scrape_module_1()
+        await scrape_module_2()
+        await scrape_module_3()
+        await scrape_module_4()
+        await scrape_module_5()
+
+        return overview
+
+    async def scrape_overview(self):
+        """
+        Orchestrator to initiate automated overview scraping
+        """
+        # Initialize the context
+        await self.initialize_context()
+
+        # Perform company search => Open correct GD company page
+        await self.company_search()
+
+        # Scrape the overview page
+        result = await self.scrape()
+
+        # Close the context
+        await self.page.close()
+        return result
+    
 from enum import Enum
 class StockPlotPeriod(Enum):
     """
@@ -1375,7 +1615,7 @@ class Salary:
         search_box = self.page.locator("button[data-test='search-button']")
         count = await search_box.count()
         if await search_box.count() > 0:
-            print(count)
+            logger.info(count)
             # click the search box
             await search_box.click()
             await asyncio.sleep(random.uniform(1, 2))
@@ -1458,6 +1698,7 @@ class Salary:
         logger.info("Initializing salary environment")
         '[Step-1] : Go to the salaries tab'
         # Get the tab_module_container
+        await self.page.wait_for_selector("div[class*='tabModuleContainer']")
         tab_module_container = self.page.locator("div[class*='tabModuleContainer']")
         logger.info("Found tab module container")
 
@@ -1540,10 +1781,10 @@ class Salary:
                             # Extract all autocomplete li
                             suggestions_li = suggestions_ul.locator("li[class*='suggestion-item']")
                             suggestion_count = await suggestions_li.count()
-                            # print(suggestion_count)
+                            # logger.info(suggestion_count)
                             if suggestion_count > 0:
                                 suggestions = await suggestions_li.all_inner_texts()
-                                # print(suggestions)
+                                # logger.info(suggestions)
                                 suggestions = [suggestion.strip().lower() for suggestion in suggestions if suggestion.strip()]
                                 similarities = get_cosine_similarity('new york', suggestions)
                                 logger.info(f"Location similarities - {similarities}")
@@ -1558,6 +1799,8 @@ class Salary:
                                 await asyncio.sleep(3)
                                 # Click the most similary Sgoc search item
                                 sgoc_result_ul = salary_list_container.locator("ul[class*='SalariesBySgocList']")
+                                await self.page.wait_for_selector("ul[class*='SalariesBySgocList']")
+
                                 job_titles = []
                                 if await sgoc_result_ul.count() > 0:
                                     sgoc_result_items = sgoc_result_ul.locator("li[class*='SalariesBySgocItem']")
@@ -1571,10 +1814,10 @@ class Salary:
                                                 job_title = await sgoc_job_title.inner_text()
                                                 job_titles.append(job_title)
 
-                                        similarities = get_cosine_similarity('software engineer', job_titles)
+                                        similarities = get_cosine_similarity(self.job_title, job_titles)
                                         index = get_max_similarity_index(similarities)
-                                        print(similarities)
-                                        print(index)
+                                        logger.info(similarities)
+                                        logger.info(index)
                                         selected_card = sgoc_result_items.nth(index)
                                         await selected_card.click()
 
@@ -1594,6 +1837,8 @@ class Salary:
             nonlocal salary
             # Get company_name, job_title
             company_name_locator = self.page.locator("div[class*='nameAndRating']")
+            await self.page.wait_for_selector("div[class*='nameAndRating']")
+
             if await company_name_locator.count() > 0:
                 pcompany_name = company_name_locator.locator('p').nth(0)
                 if await pcompany_name.count() > 0:
@@ -1609,6 +1854,8 @@ class Salary:
             nonlocal salary
             # Get the hero-sub-module section
             hero_sub_module = self.page.locator("section[data-test='hero-module']")
+            await self.page.wait_for_selector("section[data-test='hero-module']")
+
             if await hero_sub_module.count() > 0:
                 logger.info("Found the hero sub module")
 
@@ -1671,9 +1918,10 @@ class Salary:
             nonlocal salary
             # Get the "pay-breakdown"
             pay_breakdown_module = self.page.locator("section[data-test='breakdown-module']")
+            await self.page.wait_for_selector("section[data-test='breakdown-module']")
             salary['pay_breakdown'] = {}
             if await pay_breakdown_module.count() > 0:
-                print("Found the pay breakdown module !")
+                logger.info("Found the pay breakdown module !")
                 additional_pay_breakdown = pay_breakdown_module.locator("div[data-test='additional-pay-breakdown']")
                 if await additional_pay_breakdown.count() > 0:
                     # There will be two divs' - Graph & Blocks
@@ -1728,7 +1976,7 @@ class Salary:
                 # Select the options
                 criteria_selector = demographics_section.locator("div[class*='filter-chip_FilterChip']")
                 if await criteria_selector.count() > 0:
-                    print("Found the criteria selector")
+                    logger.info("Found the criteria selector")
                     # Click the criteria selector
                     await criteria_selector.hover()
                     await asyncio.sleep(random.uniform(0.8, 1.5))
@@ -1737,12 +1985,12 @@ class Salary:
                     # Checkout the popover_section
                     popover_section = self.page.locator("section[class*='DataDropdown']")
                     if await popover_section.count() == 1:
-                        print("Found the popover section")
+                        logger.info("Found the popover section")
                         data_select_values = popover_section.locator("ul[data-test='data-select-values']")
                         if await data_select_values.count() == 1:
                             data_select_item = data_select_values.locator("li")
                             item_count = await data_select_item.count()
-                            print(item_count)
+                            logger.info(item_count)
 
                             if option is not None:
                                 to_be_clicked =  data_select_item.nth(option)
@@ -1753,7 +2001,7 @@ class Salary:
                                     await asyncio.sleep(random.uniform(2, 3))
                                     # Now get the criteria_value
                                     criteria_value = await criteria_selector.inner_text()
-                                    print(criteria_value)
+                                    logger.info(criteria_value)
                                     return item_count, criteria_value
                             else:
                                 await criteria_selector.click()
@@ -1762,6 +2010,8 @@ class Salary:
 
             # ----------- Get the salaries by demography -----------
             demographics_section = self.page.locator("div[data-test='salaries-by-demographic']")
+            await self.page.wait_for_selector("div[data-test='salaries-by-demographic']")
+
             if await demographics_section.count() > 0:
                 salary['demographics'] = {}
                 
@@ -1813,6 +2063,8 @@ class Salary:
             nonlocal salary
             # Get the Salaries FAQ
             faq_section = self.page.locator("section[data-test='faq-details-module']")
+            await self.page.wait_for_selector("section[data-test='faq-details-module']")
+
             salary['faq'] = []
             if await faq_section.count() > 0:
                 logger.info("Found FAQ section")
@@ -1838,7 +2090,7 @@ class Salary:
                             if await ol.count() > 0:
                                 li = ol.locator("li")
                                 li_count = await li.count()
-                                print(li_count)
+                                logger.info(li_count)
                                 if li_count > 0:
                                     body = await li.all_inner_texts()
                                     record['content'] = body
@@ -1871,16 +2123,629 @@ class Salary:
         await self.initialize_context()
 
         # Perform company search => Open correct GD company page
-        # await self.company_search()
-        await self.page.goto("https://www.glassdoor.com/Overview/Working-at-Microsoft-EI_IE1651.11,20.htm")
+        await self.company_search()
+        
 
         # Initalize the salary environment
         await self.initialize_environment()
 
         # Scrape the salry page
         result = await self.scrape()
+
+        # Close the context
+        await self.page.close()
         return result
 
+@dataclass 
+class Review:
+    """
+    Orchestrator class to scrape reviews
+    """
+    company: str
+    job_title: str
+    location: str
+    page_limit: int
+    db_manager: DatabaseManager
+
+    def __post_init__(self):
+        # Authentication states would be rotated
+        self.authentication_states = [
+            {
+            'sites': ['glassdoor'],
+            'proxy': "http://14ad2a1da701b:68666fb905@185.124.56.138:12323",
+            'header': {
+                    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+                    'sec-ch-ua-mobile': '?0',
+                    'sec-ch-ua-platform': '"Linux"',
+                    'upgrade-insecure-requests': '1',
+                    'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+                    'sec-fetch-site': 'same-site',
+                    'sec-fetch-mode': 'navigate',
+                    'sec-fetch-user': '?1',
+                    'sec-fetch-dest': 'document',
+                    'accept-encoding': 'gzip, deflate, br, zstd',
+                    'accept-language': 'en-US'
+                },
+            'auth_state': 'company_information_scraper/app/.auth/gd_state_1.json'
+            }
+        ]
+    
+        self.used_calls = 0
+        self.base_url = "https://www.glassdoor.com"
+        self.timeout = 150000
+
+        self.browser: Browser = None
+        self.context: BrowserContext = None
+        self.page: Page = None
+
+        self.bahivior_sim = HumanBehaviorSimulator()
+
+        
+    
+    async def initialize_context(self):
+        """
+        Initialize playwright context with all the necessary configurations
+        """
+        playwright = await async_playwright().start()
+        browser_args = [
+            '--no-sandbox',
+            '--disable-blink-features=AutomationControlled',
+            '--disable-extensions',
+            "--disable-infobars",
+        ]
+
+        launch_options = {
+            "headless": False,
+            "args": browser_args,
+        }
+
+        # Get a Two-Step-Randomized Authentication State
+        auth_state = random.sample(self.authentication_states, k = len(self.authentication_states))[0]
+        logger.info(auth_state)
+
+        launch_options["proxy"] = {
+            # Two-Step-Randomization
+            "server": auth_state['proxy'],
+            "username": settings.proxy_username,
+            "password": settings.proxy_password,
+        }
+
+        # Two-Step-Randomization
+        header = auth_state['header']
 
 
+        self.browser = await playwright.chromium.launch(**launch_options, slow_mo=50)
+
+        header['Connection'] = 'keep-alive'
+
+
+        self.context = await self.browser.new_context(
+            extra_http_headers=header,
+            user_agent=header["user-agent"],
+            viewport={"width": 1920, "height": 1080},
+            locale = "en-US",
+            timezone_id="Asia/Kolkata",
+            storage_state= auth_state["auth_state"]
+        )
+        self.page = await self.context.new_page()
+
+        # Add stealth modifications
+        await self.context.add_init_script("""        
+            //Webdriver Test
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => false,
+            });
+            //connection.rtt Test
+            Object.defineProperty(navigator.connection, 'rtt', {
+                get: () => 50,
+            });
+            //Plugins Length Test
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => {
+                    var ChromiumPDFPlugin = {};
+                    ChromiumPDFPlugin.__proto__ = PluginArray.prototype;
+                    return [ChromiumPDFPlugin];
+                },
+            });
+            });
+        """)
+    
+    async def company_search(self):
+        """
+        Perform company search on glassdoor and get the correct company's glassdoor page
+        """
+        # Navigate to glassdoor and initiate automated scraping
+        await self.page.goto("https://www.glassdoor.com", timeout = self.timeout, wait_until = 'load')
+        
+        logger.info(f"Pre verification url : {self.page.url}")
+
+        
+        try:
+            # First check for the elements
+            await self.page.wait_for_selector("button[data-test='search-button']", timeout=self.timeout, state='attached')
+            await self.page.wait_for_selector("div[data-test='keyword-search-input-container']", timeout=self.timeout, state='attached')
+            logger.info(f"{Fore.GREEN}Passed first check => selectors present")
+
+            await asyncio.sleep(random.uniform(1.8, 2.4))
+
+            # Reload Glassdoor - Prevent lazy loading      
+            await self.page.reload(timeout=self.timeout, wait_until='networkidle')
+            logger.info(f"{Fore.GREEN}Reloaded site to avoid un interactable elements")
+
+            # Again wait until not verified
+            await self.page.wait_for_selector("button[data-test='search-button']", timeout=self.timeout, state='attached')
+            await self.page.wait_for_selector("div[data-test='keyword-search-input-container']", timeout=self.timeout, state='attached')
+            logger.info(f"{Fore.GREEN}Passed final check => selectors present{Fore.RESET}")
+
+        except Exception as e:
+            logger.critical(f"{Fore.RED}Error - {e}{Fore.RESET}")
+
+        await asyncio.sleep(random.uniform(2.8, 3.4))
+
+        logger.info(f"Post Verification url: {self.page.url}")
+        logger.info("Page has been loaded, starting automated scraping now ...")
+
+        # 1st child extraction JS
+        one_child_js = "el => el.childNodes[0].textContent.trim()"
+        
+        # Click the search box and make search
+        search_box = self.page.locator("button[data-test='search-button']")
+        count = await search_box.count()
+        if await search_box.count() > 0:
+            logger.info(count)
+            # click the search box
+            await search_box.click()
+            await asyncio.sleep(random.uniform(1, 2))
+
+            logger.info("Clicked search box")
+            await asyncio.sleep(random.uniform(1, 1.8))
+            await search_box.press_sequentially(self.company, delay = 150)
+            logger.info(f"Typed {self.company}")
+
+            # Look for the keyword search container => [focus on submit button]
+            keyword_container = self.page.locator("div[data-test='keyword-search-input-container']")
+            if await keyword_container.count() > 0:
+                # Press Enter button
+                await self.page.keyboard.press("Enter")
+
+        # Check out the search results
+        async def parse_results(page: Page)->List[Dict[str, Any]]:
+            result_wrap = page.locator("div[class*='Results_container']")
+            result = []
+            if await result_wrap.count() > 0:
+                company_module = result_wrap.locator("div[data-test='companies-module']")
+                if await company_module.count() > 0:
+                    # Get all the company's cards
+                    company_cards = company_module.locator("div[data-test='company-card']")
+                    card_count = await company_cards.count()
+                    for i in range(card_count):
+                        card = {}
+                        company_card = company_cards.nth(i)
+                        employer_container = company_card.locator("a div[class*='employerContainer']")
+                        if await employer_container.count() > 0:
+                            # Extract three criterias to judge validity
+                            employer_name = employer_container.locator("div[class*='employerNameContainer']")
+                            spans = employer_name.locator("span")
+                            span_count = await spans.count()
+                            # First Criteria - name, rating
+                            if span_count > 0:
+                                company_name = await spans.nth(0).inner_text()
+                                card['company_name'] = company_name if company_name else ''
+                                rating = await spans.nth(1).evaluate(one_child_js)
+                                card['rating'] = float(rating) if rating else 0.0
+                            # Second criteria - jobs, reviews, salaries
+                            company_card_info = company_card.locator("div[class*='companyInfoContainer']")
+                            if await company_card_info.count() > 0:
+                                details_div = company_card_info.locator("div")
+                                div_count = await details_div.count()
+                                if div_count > 0: # In general => 3 [For simplicity => used a loop, this is a constant one O(1)]
+                                    for j in range(div_count): 
+                                        div = details_div.nth(j)
+                                        # Extra check - ALways two spans
+                                        spans = div.locator("span")
+                                        if await spans.count() == 2:
+                                            # Proceed ... 1st span => value, 2nd span => key
+                                            value = await spans.nth(0).inner_text()
+                                            if 'K' in value:
+                                                value = float(value.strip().replace('K','')) * 1000
+                                            else:
+                                                value = float(value) if value else 0.0
+                                            key = await spans.nth(1).inner_text()
+                                            card[key] = value
+                                            
+                            result.append(card)
+        
+                    names = [k["company_name"] for k in result]
+                    similarity_dict = get_cosine_similarity(self.company, names)
+                    # Get the key with highest value => i.e. 1.0
+                    max_key = max(similarity_dict, key = similarity_dict.get)
+                    # Get the index of the key with highest value
+                    index = list(similarity_dict.keys()).index(max_key)
+                    selected_card = company_cards.nth(index)
+                    await selected_card.click()
+        
+        await asyncio.sleep(random.uniform(2, 3))
+        await parse_results(self.page)
+    
+    async def initialize_environment(self):
+        """
+        Initialze the right environment needed to perform amooth & robust scraping
+        """
+        logger.info("Initializing salary environment")
+        '[Step-1] : Go to the reviews tab'
+        # Get the tab_module_container
+        await self.page.wait_for_selector("div[class*='tabModuleContainer']")
+        tab_module_container = self.page.locator("div[class*='tabModuleContainer']")
+        logger.info("Found tab module container")
+
+        if await tab_module_container.count() > 0:
+            tab_row_locator = tab_module_container.locator("div[class*='tab-row_fitContent']")
+            if await tab_row_locator.count() > 0:
+                tab_columns = tab_row_locator.locator("div[class*='tab-row_TabWrapper']")
+                tab_count = await tab_columns.count()
+                logger.info(f"Total tabs => {tab_count}")
+                if tab_count > 0:
+                    # Traverse each tab and check the one which refers to Salaries
+                    for i in range(tab_count):
+                        selected_tab = tab_columns.nth(i)
+                        rvw_data_test = selected_tab.locator("div[data-test='ei-nav-reviews-link']")
+                        if await rvw_data_test.count() > 0:
+                            logger.info("Found reviews tab at index =", i)
+                            await selected_tab.click()
+        
+
+        '[Step-2] : Enter the job title and location in the split input field'
+        await asyncio.sleep(random.uniform(2.8, 3.4))
+        await self.page.wait_for_selector("div[class*='splitInputContainers']")
+        logger.info("split containers loaded")
+
+        # Get the salary list container
+        salary_list_container = self.page.locator("section[data-test='salary-list-container']")
+        if await salary_list_container.count() > 0:
+            logger.info("Found the salary list container")
+            # Get the split input container
+            split_input_container = salary_list_container.locator("div[class*='splitInputContainers']")
+            if await split_input_container.count() > 0:
+                logger.info("Found the split input containers")
+
+                # Get the job_title container
+                job_title_input = split_input_container.locator("input[data-test='salary-search-jobtitle-input-input']")
+                if await job_title_input.count() > 0:
+                    await job_title_input.hover()
+                    await asyncio.sleep(random.uniform(0.8, 1.5))
+                    await job_title_input.click()
+                    # Type in the job role
+                    await job_title_input.press_sequentially("software engineer", delay=150)
+                    # Get the auto complete suggestions
+                    auto_complete_container = split_input_container.locator("div[class*='suggestionsListContainer']").nth(0)
+                    if await auto_complete_container.count() > 0:
+                        suggestions_ul = auto_complete_container.locator("ul")
+                        if await suggestions_ul.count() == 1:
+                            # Extract all autocomplete li
+                            suggestions_li = suggestions_ul.locator("li[class*='suggestion-item']")
+                            suggestion_count = await suggestions_li.count()
+                            if suggestion_count > 0:
+                                suggestions = await suggestions_li.all_inner_texts()
+                                suggestions = [suggestion.strip().lower() for suggestion in suggestions if suggestion.strip()]
+                                similarities = get_cosine_similarity('software engineer', suggestions)
+                                logger.info(f"Job similarities - {similarities}")
+                                correct_index = get_max_similarity_index(similarities)
+
+                                # Click the suggestion corresponding to that index
+                                self.job_title = await suggestions_li.nth(correct_index).inner_text()
+                                await suggestions_li.nth(correct_index).click()
+
+                                await asyncio.sleep(2)
+                                logger.info(f"Cliked at {correct_index} suggestion !")
+                                await asyncio.sleep(random.uniform(3, 5))
+                                
+
+                # Get the location container
+                location_input = split_input_container.locator("input[data-test='salary-search-location-input-input']")
+                if await location_input.count() > 0:
+                    await location_input.hover()
+                    await asyncio.sleep(random.uniform(0.8, 1.5))
+                    await location_input.click()
+                    # Type in the location
+                    await location_input.press_sequentially("new york", delay = 150)
+                    # Get the auto complete suggestions
+                    auto_complete_container = split_input_container.locator("div[class*='suggestionsListContainer']").nth(1)
+                    if await auto_complete_container.count() > 0:
+                        logger.info("Found autocomplete container")
+                        suggestions_ul = auto_complete_container.locator("ul")
+                        if await suggestions_ul.count() == 1:
+                            # Extract all autocomplete li
+                            suggestions_li = suggestions_ul.locator("li[class*='suggestion-item']")
+                            suggestion_count = await suggestions_li.count()
+                            # logger.info(suggestion_count)
+                            if suggestion_count > 0:
+                                suggestions = await suggestions_li.all_inner_texts()
+                                # logger.info(suggestions)
+                                suggestions = [suggestion.strip().lower() for suggestion in suggestions if suggestion.strip()]
+                                similarities = get_cosine_similarity('new york', suggestions)
+                                logger.info(f"Location similarities - {similarities}")
+                                correct_index = get_max_similarity_index(similarities)
+
+                                # Click the suggestion corresponding to that index
+                                self.location = await suggestions_li.nth(correct_index).inner_text()
+                                await suggestions_li.nth(correct_index).click()
+
+                                logger.info(f"Cliked at {correct_index} suggestion !")
+
+                                await asyncio.sleep(3)
+                                
+    
+    async def scrape(self):
+        """
+        Scrape glassdoor company reviews page
+        """
+        reviews = {}
+
+        # Verify whether we are going in the correct direction or not
+        await self.page.wait_for_selector("main[class*='infosite-layout_mainContent']")
+
+        # Get the main review section (sliding section)
+        review_main = self.page.locator("main[class*='infosite-layout_mainContent']")
+
+        # Reviews scraping is decomposed to several sub modules which together contribute to the overal scraping procedure
+        async def scrape_module_1():
+            """
+            Scrape overall sentiment
+            """
+            nonlocal reviews, review_main
+            reviews["sentiment"] = {}
+            # Check for the availability of main
+            if await review_main.count() > 0:
+                sentiment_highlight = review_main.locator("div[data-test*='reviewHighlightsModule']")
+                # Check if this section is also present
+                if await sentiment_highlight.count() > 0:
+                    # Get the highlight container
+                    highlight_container = sentiment_highlight.locator("div[class*='hightlightContainer']")
+                    # Check for the availability of highlight container
+                    if await highlight_container.count() > 0:
+                        # Traverse each highlight section individually
+                        highlight_section_column = highlight_container.locator("div[class*='highlightSectionColumn']")
+                        column_count = await highlight_section_column.count()
+
+                        if column_count > 0:
+                            # Resolve the pros => First Column
+                            pros_column = highlight_section_column.nth(0)
+                            if await pros_column.count() > 0:
+                                ul = pros_column.locator("ul")
+                                if await ul.count() > 0:
+                                    # Resolve the corresponding li tags
+                                    li = ul.locator("li")
+                                    if await li.count() > 0:
+                                        pros = await li.all_inner_texts()
+                                        pros = [p.lower().strip().replace('"', '').replace("\xa0", '') for p in pros if p.strip()]
+                                        reviews["sentiment"]["pros"] = pros
+                        
+                            # Resolve the cons => Second Column
+                            cons_column = highlight_section_column.nth(1)
+                            if await cons_column.count() > 0:
+                                ul = cons_column.locator("ul")
+                                if await ul.count() > 0:
+                                    # Resolve the corresponding li tags
+                                    li = ul.locator("li")
+                                    if await li.count() > 0:
+                                        cons = await li.all_inner_texts()
+                                        cons = [c.lower().strip().replace('"', '').replace("\xa0", '') for c in cons if c.strip()]
+                                        reviews["sentiment"]["cons"] = pros
+        
+        async def scrape_module_2():
+            """
+            Scrape reviews by job title & location
+            """
+            nonlocal reviews, review_main
+            reviews["reviews"] = {}
+            review_count_string = review_main.locator("div[class*='reviewCountSortBar'] div[class*='reviewCount'] span")
+            if await review_count_string.count() > 0:
+                review_count = await review_count_string.inner_text()
+                match = re.search(r'([\d,]+)\s+reviews\s+of\s+([\d,]+)', review_count)
+                if match:
+                    review_count = match.group(2)
+                    reviews["reviews"]["review_count"] = review_count
+
+            # Pagination
+            page_count = 1
+            max_crawlings = self.page_limit # (say)
+
+            # Get today and six months ago
+            today = datetime.today()
+            six_months_ago = today - relativedelta(months=6)
+
+            # Traverse all review cards individually
+            reviews["reviews"]["data"] = []
+
+            # Set the next page crawling to True
+            crawl_to_next_page = True
+
+            while(page_count <= self.page_limit):
+                try:
+                    try:
+                        # Verify whether the reviews feed is visible or not
+                        await self.page.wait_for_selector("div[id*='ReviewsFeed']")
+                    except Exception:
+                        break
+
+                    review_feed = review_main.locator("div[id*='ReviewsFeed']")
+                    if await review_feed.count() > 0:
+                        ol = review_feed.locator("ol[class*='ReviewsList']")
+                        cards = ol.locator("li")
+                        card_count = await cards.count()
+                        if card_count > 0:
+                            for i in range(card_count):
+                                card = cards.nth(i)
+                                data = {}
+                                container = card.locator("div[data-test='review-details-container']")
+                                if await container.count() > 0:
+                                    # Get Top container - rating | date
+                                    top_container = container.locator("div[class*='reviewTopContainer']")
+                                    if await top_container.count() > 0:
+                                        # Explore both top left and top right container
+                                        top_left = top_container.locator("div[class*='reviewTopLeftContainer']")
+                                        if await top_left.count() > 0:
+                                            review_rating = await top_left.locator("div[class*='review-rating'] span").inner_text()
+                                            data["rating"] = review_rating
+                                        top_right = top_container.locator("div[class*='reviewTopRightContainer']")
+                                        if await top_right.count() > 0:
+                                            review_date = await top_right.locator("span[class*='timestamp']").inner_text()
+                                            # Convert the review date to python datetime object => strptime
+                                            python_date_time = datetime.strptime(review_date, "%b %d, %Y")
+                                            # Check if the date is greater than 6 months
+                                            if six_months_ago <= python_date_time <= today:
+                                                data["date"] = review_date
+                                            else:
+                                                continue
+                                
+                                review_detail_container = card.locator("div[class*='review-details']")
+
+                                # Get review title
+                                review_title_locator = review_detail_container.locator("a[data-test='review-details-title-link'] h3")
+                                if await review_title_locator.count() > 0:
+                                    review_title = await review_title_locator.inner_text()
+                                    data["title"] = review_title
+                                
+                                # Get review role
+                                role_locator = review_detail_container.locator("span[data-test='review-avatar-label']")
+                                if await role_locator.count() > 0:
+                                    role = await role_locator.inner_text()
+                                    data["role"] = role
                                     
+                                
+                                # Get employment_status and work location => review tags
+                                status_location = review_detail_container.locator("div[class*='tagsContainer']")
+                                if await status_location.count() > 0:
+                                    # Extract the tags
+                                    tags = status_location.locator("div[data-test='review-avatar-tag']")
+                                    tag_count = await tags.count()
+                                    if tag_count > 0:
+                                        data["tags"] = await tags.all_inner_texts()
+
+                                # Get pros and cons
+                                pros_locator = review_detail_container.locator("p[class*='review-text']")
+                                if await pros_locator.count() > 0:
+                                    pros = pros_locator.locator("span[data-test='review-text-PROS']")
+                                    if await pros.count() > 0:
+                                        pros = await pros.inner_text()
+                                        data["pros"] = pros
+                                    
+                                cons_locator = review_detail_container.locator("p[class*='review-text']")
+                                if await cons_locator.count() > 0:
+                                    cons = cons_locator.locator("span[data-test='review-text-CONS']")
+                                    if await cons.count() > 0:
+                                        cons = await cons.inner_text()
+                                        data["cons"] = cons
+                                
+                                # Get helpful count
+                                helpful_count_locator = review_detail_container.locator("span[class*='helpfulCountText']")
+                                if await helpful_count_locator.count() > 0:
+                                    helpful_count = await helpful_count_locator.inner_text()
+                                    data["helpful_count"] = int(helpful_count)
+
+                                reviews["reviews"]["data"].append(data)
+                            
+                            pagination_container = review_main.locator("div[class*='paginationContainer']")
+                            if await pagination_container.count() > 0:
+                                page_list = pagination_container.locator("ol[data-test='page-list']")
+                                if await page_list.count() > 0:
+                                    # Look for the next page button
+                                    next_page_button = page_list.locator("button[data-test='next-page']")
+                                    if await next_page_button.count() > 0:
+                                        # Click the button
+                                        await next_page_button.click()
+                                        page_count += 1 # Increment the page count
+                                await asyncio.sleep(5)
+                            
+                            else:
+                                break
+                        else:
+                            break  
+                    else:
+                        break
+                
+                except Exception as e:
+                    logger.warning("Exiting while loop ...")
+                    break
+
+
+
+        async def scrape_module_3():
+            """
+            Scrape reviews FAQs
+            """
+            nonlocal reviews, review_main
+            # Get review FAQs
+            faq_locator = review_main.locator("div[data-test='reviews-faq']")
+            reviews["reviews"]["faq"] = []
+            if await faq_locator.count() > 0:
+                accordation_container = faq_locator.locator("div[class*='AccordionContainer'][role='complementary']")
+                if await accordation_container.count() > 0:
+                    ul = accordation_container.locator("ul")
+                    if await ul.count() > 0:
+                        li = ul.locator('li')
+                        li_count = await li.count()
+
+                        if li_count > 0:
+                            for j in range(li_count):
+                                faq_record = {}
+                                target_li = li.nth(j)
+
+                                # Get accordation button
+                                accordation_button = target_li.get_by_role("button")
+                                if await accordation_button.count() > 0:
+                                    # Click the button to expand the solution
+                                    await accordation_button.click()
+                                    await asyncio.sleep(random.uniform(2, 3))
+                                
+                                # If the button is aldready clicked ...
+                                faq_title = accordation_button.locator("span")
+                                if await faq_title.count() > 0:
+                                    faq_title = await faq_title.inner_text()
+                                    faq_record["header"] = faq_title.capitalize().strip()
+                                
+                                # Get the answer
+                                answer_locator = target_li.locator("span[class*='accordion-item_ShowChildren']")
+                                if await answer_locator.count() > 0:
+                                    answer = await answer_locator.inner_text()
+                                    faq_record["content"] = answer 
+                                
+                                # Collapse the accordation
+                                await accordation_button.click()
+                                    
+                                reviews["reviews"]["faq"].append(faq_record)
+                    
+
+        # Deploy all the sub modules in order
+        await scrape_module_1()
+        await scrape_module_2()
+        await scrape_module_3()
+
+        return reviews
+    
+    async def scrape_reviews(self):
+        """
+        Orchestrator to initiate automated reviews scraping
+        """
+        # Initialize the context
+        await self.initialize_context()
+
+        # Perform company search => Open correct GD company page
+        await self.company_search()
+        
+
+        # Initalize the salary environment
+        await self.initialize_environment()
+
+        # Scrape the salry page
+        result = await self.scrape()
+
+        # Close the context
+        await self.page.close()
+        return result
+
+                
+
+
+
